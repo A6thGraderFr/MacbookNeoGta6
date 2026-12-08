@@ -13673,11 +13673,19 @@ impl Host {
             {
                 let _zone = larp_tracy::zone!("swap chain Present");
                 let called = std::time::Instant::now();
-                crate::xefg::before_present();
-                presented(p.swap_chain.Present(0, present_flags()));
-                crate::xefg::after_present();
-                if flown != 0 {
-                    present_ahead(flown, air, called.elapsed());
+                // On a Mac, D3DMetal's Present can hang for good while the window is
+                // minimized (Apple's developer forums, thread 852816): skip it then, and
+                // pace the title by a frame's sleep instead of spinning a core. The back
+                // buffer is copied into again next frame; no waitable object hangs on it.
+                if crate::platform::mac_defaults() && IsIconic(p.hwnd).as_bool() {
+                    std::thread::sleep(std::time::Duration::from_millis(33));
+                } else {
+                    crate::xefg::before_present();
+                    presented(p.swap_chain.Present(0, present_flags()));
+                    crate::xefg::after_present();
+                    if flown != 0 {
+                        present_ahead(flown, air, called.elapsed());
+                    }
                 }
             }
             p.meter.frame(p.hwnd);

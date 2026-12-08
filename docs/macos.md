@@ -40,7 +40,11 @@ Options (run from Terminal): `./Start\ on\ Mac.command --textures 3` for the low
   translation layer has the needed interfaces (`LARP_ENHANCED_BARRIERS=assume`).
 - Lower memory use: Series S mode, textures 2 levels down (new 3rd level for the lowest),
   a small streaming budget, the layer's GPU budget at 3/5 of what the system offers, the
-  title's own upscaler at half resolution, 30 fps, no frame generation.
+  title's own upscaler at half resolution, 60 fps cap (was 30), no frame generation.
+- Kept pipelines off (`LARP_KEEP_DRAWN`, `1` turns it back on): less RAM, a short hitch at
+  a pipeline's first draw.
+- While the game window is minimized larp skips presenting (D3DMetal can hang there for good)
+  and sleeps a frame instead. A window merely covered by others is not detected: keep it visible.
 - `LARP_MAC_DEFAULTS=0` turns the Mac defaults off; `=1` forces them on.
 
 ## Reading what happened

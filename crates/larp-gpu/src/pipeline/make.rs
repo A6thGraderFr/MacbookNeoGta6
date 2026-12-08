@@ -356,7 +356,11 @@ static KEPT_DRAWN: AtomicU64 = AtomicU64::new(0);
 fn keep_drawn() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_KEEP_DRAWN").map_or(true, |v| v != "0" && !v.eq_ignore_ascii_case("off"));
+        // Off by default on a Mac (`crate::platform::mac_defaults`): the kept pipelines
+        // are host memory, and 8 GB shared with the GPU and macOS has none to spare; a
+        // pipeline is then made from its blob at its first draw (a hitch), as before.
+        let on = std::env::var("LARP_KEEP_DRAWN")
+            .map_or(!crate::platform::mac_defaults(), |v| v != "0" && !v.eq_ignore_ascii_case("off"));
         tracing::info!(on, "pipelines: the ones draws asked for in earlier runs kept once made (LARP_KEEP_DRAWN)");
         on
     })
