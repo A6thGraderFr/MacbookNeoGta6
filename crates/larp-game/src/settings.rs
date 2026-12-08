@@ -606,3 +606,55 @@ pub const SETTINGS: &[Setting] = &[
     untested("timecycle_quality", "Time-of-day quality", "Quality of the time-of-day effects.", 0x61c, Kind::I32, QUALITY, When::Now),
     untested("manual_mip_bias", "Texture level bias", "Texture level bias added by hand (below 0 sharper, above 0 blurrier).", 0x620, Kind::F32, &[c("-2", -2.0), c("-1", -1.0), c("-0.5", -0.5), c("0", 0.0), c("0.5", 0.5), c("1", 1.0)], When::Now),
 ];
+
+/// The layer's defaults on a Mac (`larp_hle` `platform::mac_defaults`), made for the 8 GB
+/// MacBook Neo: `(key, value)` as the settings file writes them. An option the file leaves at
+/// `default` takes its value from here; one the file or the menu (F10) sets, or an environment
+/// variable fixes, keeps that.
+///
+/// Only the pacing: the picture, the effects and the sound stay the title's own. A cap of 30,
+/// the title's own rate on the console: above it the fanless Mac heats up until it clocks down,
+/// and frames then come unevenly; 30 kept is smoother than 30 to 45.
+pub const MAC_DEFAULTS: &[(&str, &str)] = &[("frame_rate", "30")];
+
+/// The choice of `s` whose text is `value` (any case), or whose number it is, as the settings
+/// file is read.
+pub fn choice_of(s: &Setting, value: &str) -> Option<usize> {
+    s.choices.iter().position(|c| c.text.eq_ignore_ascii_case(value)).or_else(|| {
+        let n = value.parse::<f64>().ok()?;
+        s.choices.iter().position(|c| (c.value - n).abs() < 1e-4)
+    })
+}
+
+/// [`MAC_DEFAULTS`]' choice for `s`, if it has one.
+pub fn mac_default(s: &Setting) -> Option<usize> {
+    let (_, value) = MAC_DEFAULTS.iter().find(|(key, _)| *key == s.key)?;
+    choice_of(s, value)
+}
+
+#[cfg(test)]
+mod mac_defaults_tests {
+    use super::*;
+
+    #[test]
+    fn every_mac_default_is_an_option_and_one_of_its_values() {
+        for (key, value) in MAC_DEFAULTS {
+            let s = SETTINGS.iter().find(|s| s.key == *key).unwrap_or_else(|| panic!("no option `{key}`"));
+            assert!(choice_of(s, value).is_some(), "`{value}` is not a value of {key}");
+            assert_eq!(MAC_DEFAULTS.iter().filter(|(k, _)| k == key).count(), 1, "{key} twice");
+        }
+    }
+
+    #[test]
+    fn the_mac_sets_the_pace_only() {
+        let text = |key: &str| {
+            let s = SETTINGS.iter().find(|s| s.key == key).unwrap();
+            s.choices[mac_default(s).unwrap()].text
+        };
+        assert_eq!(text("frame_rate"), "30");
+        // The picture and the effects are the title's own.
+        for key in ["resolution", "scaling_mode", "taa", "motion_blur", "directional_shadow_quality", "lod_scale"] {
+            assert!(SETTINGS.iter().find(|s| s.key == key).and_then(mac_default).is_none(), "{key}");
+        }
+    }
+}

@@ -18,7 +18,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, RwLock};
+use std::sync::{Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 
 /// The unit tracked and copied: 64 KiB, the console's page (the kernel's
 /// 4 KiB pages fold into it). Finer units made the checks of the world's
@@ -26,6 +27,194 @@ use std::sync::{Mutex, RwLock};
 pub(crate) const PAGE: usize = 64 << 10;
 /// The kernel's page, the unit of its answers.
 const KERNEL_PAGE: usize = 4096;
+
+/// Hot memory (`LARP_WATCH_HOT`, on by default on a Mac): a 64 KiB page the title writes again
+/// within a window of its being watched again is left unwatched for [`HOT_FOR`], and counts as
+/// written at every asking meanwhile, so the refreshes copy it each time.
+///
+/// Watching again is what costs under Wine: Wine keeps a write-watched page read-only and takes
+/// the first write to it as a fault (`virtual_handle_fault`), and a guarded block of view memory
+/// is read-only by our hand and taken by our handler ([`install`]). On macOS each fault goes
+/// through a Mach exception and Wine's signal handler, translated by Rosetta, and a fault comes
+/// for each 4 KiB page: 16 for a page the title rewrites each frame (its constants, its dynamic
+/// vertices, its heaps), at every frame. A refresh's copy of the 64 KiB is a few microseconds;
+/// the faults are each tens of them. A page left unwatched is never missed: Wine's
+/// `GetWriteWatch` reports a page it was not asked to reset as written at every asking, and an
+/// unguarded block is never noted clean ([`Guards::clean`] takes a block only as it is made
+/// read-only). What it can cost is a page copied that the title did not write, for at most
+/// [`HOT_FOR`] after its last write.
+struct Hot {
+    /// Pages (or blocks) watched again at an asking, with when, for those found written
+    /// since tracking began: a write found within the window of it makes the page hot.
+    watched: BTreeMap<usize, Instant>,
+    /// Hot pages and when they were made hot.
+    since: BTreeMap<usize, Instant>,
+}
+
+/// How long a hot page stays unwatched; it is watched again at its first asking after, and is
+/// hot again if the title writes it within the window of that.
+const HOT_FOR: Duration = Duration::from_secs(1);
+
+/// `LARP_WATCH_HOT`'s window by default, in milliseconds: a page written at every frame is
+/// written within it of its last asking at 10 frames a second and up.
+const HOT_WINDOW_MS: u64 = 100;
+
+/// The most pages [`Hot::watched`] keeps before it drops those watched longer than the window
+/// ago (a page written once in a while gains nothing from its entry).
+const WATCHED_MOST: usize = 1 << 18;
+
+impl Hot {
+    const fn new() -> Hot {
+        Hot { watched: BTreeMap::new(), since: BTreeMap::new() }
+    }
+
+    /// Whether a page of `[first, last)` is hot.
+    fn any(&self, first: usize, last: usize) -> bool {
+        first < last && self.since.range(first..last).next().is_some()
+    }
+
+    /// `page` was found written at an asking at `now`: whether it is left unwatched after it
+    /// (hot); otherwise the asking watches it again.
+    fn written(&mut self, page: usize, now: Instant, window: Duration) -> bool {
+        if let Some(&made) = self.since.get(&page) {
+            if now.saturating_duration_since(made) < HOT_FOR {
+                return true;
+            }
+            // Cooled: watched again, and hot again if written within the window.
+            self.since.remove(&page);
+            self.watched.insert(page, now);
+            return false;
+        }
+        let again = self.watched.get(&page).is_some_and(|&at| now.saturating_duration_since(at) < window);
+        if again {
+            self.watched.remove(&page);
+            self.since.insert(page, now);
+            return true;
+        }
+        self.watched.insert(page, now);
+        if self.watched.len() > WATCHED_MOST {
+            self.watched.retain(|_, at| now.saturating_duration_since(*at) < window);
+        }
+        false
+    }
+}
+
+/// The write-watched pages' hot state ([`Hot`]); taken only under the journal's write lock,
+/// and takes no lock itself.
+static WATCH_HOT: Mutex<Hot> = Mutex::new(Hot::new());
+
+fn watch_hot() -> std::sync::MutexGuard<'static, Hot> {
+    WATCH_HOT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `LARP_WATCH_HOT` ([`Hot`]): the window, or `None` when off. Unset: on, at
+/// [`HOT_WINDOW_MS`], under the Mac defaults (`crate::platform::mac_defaults`), off elsewhere.
+/// `0` or `off`: off; `on`: the default window; a number: the window in milliseconds
+/// (1 to 10,000).
+fn hot_window() -> Option<Duration> {
+    static WINDOW: OnceLock<Option<Duration>> = OnceLock::new();
+    *WINDOW.get_or_init(|| {
+        let asked = std::env::var("LARP_WATCH_HOT").ok();
+        let ms = match asked.as_deref().map(str::trim) {
+            None => crate::platform::mac_defaults().then_some(HOT_WINDOW_MS),
+            Some(v) if v == "0" || v.eq_ignore_ascii_case("off") => None,
+            Some(v) if v.eq_ignore_ascii_case("on") => Some(HOT_WINDOW_MS),
+            Some(v) => match v.parse::<u64>() {
+                Ok(ms) => Some(ms.clamp(1, 10_000)),
+                Err(_) => {
+                    tracing::warn!("write watch: LARP_WATCH_HOT={v} is not 0, on or milliseconds; the default is used");
+                    crate::platform::mac_defaults().then_some(HOT_WINDOW_MS)
+                }
+            },
+        };
+        match ms {
+            Some(ms) => tracing::info!(
+                window_ms = ms,
+                "write watch: pages the title writes again within the window of their watching are left unwatched \
+                 for a second and copied at every refresh (LARP_WATCH_HOT)"
+            ),
+            None => tracing::info!("write watch: every written page is watched again at each asking (LARP_WATCH_HOT=0)"),
+        }
+        ms.map(Duration::from_millis)
+    })
+}
+
+/// Asks the kernel for the written 4 KiB pages of pages `[first, last)` into `found`, and
+/// watches them again for the next asking, but hot ones ([`Hot`]): their count, or `None`
+/// if the range is not write-watched memory of one reservation (nothing changed then).
+fn kernel_written(found: &mut Vec<usize>, first: usize, last: usize) -> Option<usize> {
+    use windows_sys::Win32::System::Memory::GetWriteWatch;
+    const WRITE_WATCH_FLAG_RESET: u32 = 1;
+    let mut count = (last - first) * PAGE / KERNEL_PAGE;
+    if found.len() < count {
+        found.resize(count, 0);
+    }
+    let mut granularity = 0;
+    let window = hot_window();
+    // A hot page in the range: the asking resets nothing, and [`rewatch`] watches the
+    // others again. Without one, the asking resets all, as it always did: one call.
+    let keep = window.is_some() && watch_hot().any(first, last);
+    let flags = if keep { 0 } else { WRITE_WATCH_FLAG_RESET };
+    // SAFETY: the answer buffer holds `count` entries.
+    let failed = crate::vmcalls::timed(
+        || unsafe {
+            GetWriteWatch(
+                flags,
+                (first * PAGE) as *const _,
+                (last - first) * PAGE,
+                found.as_mut_ptr().cast(),
+                &mut count,
+                &mut granularity,
+            )
+        },
+        |r| if *r == 0 { crate::vmcalls::Vm::Watch } else { crate::vmcalls::Vm::WatchFailed },
+    ) != 0;
+    if failed {
+        return None;
+    }
+    if let Some(window) = window {
+        rewatch(&found[..count], keep, window);
+    }
+    Some(count)
+}
+
+/// After an asking that found `found` written (4 KiB page addresses, in order): notes which
+/// 64 KiB pages are hot, and with `keep` (the asking reset nothing) watches the written ones
+/// that are not hot again, one call per run between hot pages. A run takes in the pages
+/// between that were not written: they are watched still, and watching them again changes
+/// nothing.
+fn rewatch(found: &[usize], keep: bool, window: Duration) {
+    use windows_sys::Win32::System::Memory::ResetWriteWatch;
+    let now = Instant::now();
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    {
+        let mut hot = watch_hot();
+        let mut last_page = usize::MAX;
+        for &at in found {
+            let page = at / PAGE;
+            if page == last_page {
+                continue;
+            }
+            last_page = page;
+            if hot.written(page, now, window) || !keep {
+                continue;
+            }
+            match runs.last_mut() {
+                Some(run) if !hot.any(run.1, page) => run.1 = page + 1,
+                _ => runs.push((page, page + 1)),
+            }
+        }
+    }
+    for (a, b) in runs {
+        // A failure leaves the pages unwatched: found written at every asking, copied
+        // again each time, as hot pages are.
+        // SAFETY: a range of the write-watched reservation the asking just answered for.
+        crate::vmcalls::timed(
+            || unsafe { ResetWriteWatch((a * PAGE) as *const _, (b - a) * PAGE) },
+            |_| crate::vmcalls::Vm::Watch,
+        );
+    }
+}
 
 struct Journal {
     /// Numbers the askings; 0 is "never".
@@ -274,32 +463,14 @@ fn ask_run(j: &mut Journal, pieces: &[(usize, usize)]) {
 /// if the range is not write-watched memory of one reservation.
 fn ask_kernel(j: &mut Journal, first: usize, last: usize) -> bool {
     let _zone = larp_tracy::zone!("write watch: GetWriteWatch over the asked run");
-    use windows_sys::Win32::System::Memory::GetWriteWatch;
-    const WRITE_WATCH_FLAG_RESET: u32 = 1;
-    let mut count = (last - first) * PAGE / KERNEL_PAGE;
-    j.found.resize(count.max(j.found.len()), 0);
-    let mut granularity = 0;
     #[cfg(feature = "diagnostics")]
     let started = std::time::Instant::now();
-    // SAFETY: the answer buffer holds `count` entries.
-    let failed = crate::vmcalls::timed(
-        || unsafe {
-            GetWriteWatch(
-                WRITE_WATCH_FLAG_RESET,
-                (first * PAGE) as *const _,
-                (last - first) * PAGE,
-                j.found.as_mut_ptr().cast(),
-                &mut count,
-                &mut granularity,
-            )
-        },
-        |r| if *r == 0 { crate::vmcalls::Vm::Watch } else { crate::vmcalls::Vm::WatchFailed },
-    ) != 0;
+    let answered = kernel_written(&mut j.found, first, last);
     #[cfg(feature = "diagnostics")]
-    calls::note(0, first, last, failed);
-    if failed {
+    calls::note(0, first, last, answered.is_none());
+    let Some(count) = answered else {
         return false;
-    }
+    };
     #[cfg(feature = "diagnostics")]
     {
         use crate::copystat::{C, add};
@@ -341,8 +512,6 @@ pub(crate) fn asked(start: usize, end: usize) -> Option<(u64, Vec<(usize, u64)>)
 /// view memory, which is guarded.
 pub(crate) fn writes(start: usize, end: usize) -> Option<(u64, Vec<(usize, u64)>)> {
     let _zone = larp_tracy::zone_fine!("write watch: writes in a range");
-    use windows_sys::Win32::System::Memory::GetWriteWatch;
-    const WRITE_WATCH_FLAG_RESET: u32 = 1;
     let (first, last) = (start / PAGE, end.div_ceil(PAGE));
     // Fast read-only path: when asked ahead for the submission, parallel
     // refresh threads share the journal without serializing on a mutex.
@@ -370,9 +539,6 @@ pub(crate) fn writes(start: usize, end: usize) -> Option<(u64, Vec<(usize, u64)>
                 .collect(),
         ));
     }
-    let mut count = (last - first) * PAGE / KERNEL_PAGE;
-    j.found.resize(count.max(j.found.len()), 0);
-    let mut granularity = 0;
     #[cfg(feature = "diagnostics")]
     let started = std::time::Instant::now();
     // A known view: the asking would fail.
@@ -380,20 +546,9 @@ pub(crate) fn writes(start: usize, end: usize) -> Option<(u64, Vec<(usize, u64)>
     if view {
         crate::vmcalls::spared();
     }
-    // SAFETY: the answer buffer holds `count` entries.
-    let failed = view || crate::vmcalls::timed(
-        || unsafe {
-            GetWriteWatch(
-                WRITE_WATCH_FLAG_RESET,
-                (first * PAGE) as *const _,
-                (last - first) * PAGE,
-                j.found.as_mut_ptr().cast(),
-                &mut count,
-                &mut granularity,
-            )
-        },
-        |r| if *r == 0 { crate::vmcalls::Vm::Watch } else { crate::vmcalls::Vm::WatchFailed },
-    ) != 0;
+    let answered = if view { None } else { kernel_written(&mut j.found, first, last) };
+    let failed = answered.is_none();
+    let mut count = answered.unwrap_or(0);
     #[cfg(feature = "diagnostics")]
     if !view {
         calls::note(1, first, last, failed);
@@ -464,6 +619,9 @@ struct Guards {
     /// Blocks found to be view memory by a guarding,
     /// kept until the runtime maps or unmaps them ([`title_memory_remapped`]).
     views: BTreeSet<usize>,
+    /// Blocks written again within the window of their guarding ([`Hot`]): left open, and
+    /// noted written at every guarding while hot. Never in `clean` while open.
+    hot: Hot,
 }
 
 static GUARDS: Mutex<Guards> = Mutex::new(Guards {
@@ -473,6 +631,7 @@ static GUARDS: Mutex<Guards> = Mutex::new(Guards {
     alias: BTreeMap::new(),
     alias_of: BTreeMap::new(),
     views: BTreeSet::new(),
+    hot: Hot::new(),
 });
 
 // The other addresses of a guarded block's bytes. The title shows some
@@ -670,6 +829,7 @@ fn guard_view(start: usize, end: usize) -> Vec<usize> {
     }
     let mut next_clean = 0;
     let mut uncommitted_until = first;
+    let hot = hot_window().map(|window| (window, Instant::now()));
     for block in first..=last {
         while next_clean < clean.len() && clean[next_clean] < block {
             next_clean += 1;
@@ -695,6 +855,10 @@ fn guard_view(start: usize, end: usize) -> Vec<usize> {
                 // A view of its bytes mapped since ([`views_mapped`]) is
                 // guarded now (none changes if all are read-only already).
                 protect_aliases(&mut g, block, block + 1);
+            } else if let Some((window, now)) = hot
+                && g.hot.written(block, now, window)
+            {
+                // Hot ([`Hot`]): left open, found written again at the next guarding.
             } else {
                 run.get_or_insert(block);
                 continue;
@@ -1780,5 +1944,70 @@ pub(crate) mod calls {
             total as f64 / frames,
             words.join("; "),
         );
+    }
+}
+
+#[cfg(test)]
+mod hot_tests {
+    use super::{HOT_FOR, Hot};
+    use std::time::{Duration, Instant};
+
+    const WINDOW: Duration = Duration::from_millis(100);
+
+    #[test]
+    fn a_page_written_again_within_the_window_is_hot() {
+        let mut hot = Hot::new();
+        let t = Instant::now();
+        // First write found: watched again.
+        assert!(!hot.written(7, t, WINDOW));
+        assert!(!hot.any(0, 100));
+        // Written again a frame later: left unwatched from here on.
+        assert!(hot.written(7, t + Duration::from_millis(33), WINDOW));
+        assert!(hot.any(7, 8) && !hot.any(0, 7) && !hot.any(8, 100));
+        // And stays so at every asking for a second.
+        assert!(hot.written(7, t + Duration::from_millis(500), WINDOW));
+    }
+
+    #[test]
+    fn a_page_written_now_and_then_is_watched_every_time() {
+        let mut hot = Hot::new();
+        let t = Instant::now();
+        for i in 0..5 {
+            assert!(!hot.written(3, t + Duration::from_millis(400 * i), WINDOW));
+        }
+        assert!(!hot.any(0, 100));
+    }
+
+    #[test]
+    fn a_hot_page_is_watched_again_after_a_second_and_hot_again_if_still_written() {
+        let mut hot = Hot::new();
+        let t = Instant::now();
+        hot.written(9, t, WINDOW);
+        assert!(hot.written(9, t + Duration::from_millis(30), WINDOW));
+        // Cooled: the first asking after HOT_FOR watches it again.
+        let later = t + Duration::from_millis(30) + HOT_FOR;
+        assert!(!hot.written(9, later, WINDOW));
+        assert!(!hot.any(9, 10));
+        // Still written every frame: hot again.
+        assert!(hot.written(9, later + Duration::from_millis(33), WINDOW));
+        // No longer written within the window: stays watched.
+        let mut hot = Hot::new();
+        hot.written(9, t, WINDOW);
+        hot.written(9, t + Duration::from_millis(30), WINDOW);
+        assert!(!hot.written(9, later, WINDOW));
+        assert!(!hot.written(9, later + Duration::from_millis(300), WINDOW));
+    }
+
+    #[test]
+    fn the_watched_list_is_bounded() {
+        let mut hot = Hot::new();
+        let t = Instant::now();
+        for page in 0..super::WATCHED_MOST + 10 {
+            hot.written(page, t, WINDOW);
+        }
+        // Past the bound, entries older than the window are dropped; these are all recent.
+        assert!(hot.watched.len() > super::WATCHED_MOST);
+        hot.written(usize::MAX - 1, t + Duration::from_secs(5), WINDOW);
+        assert_eq!(hot.watched.len(), 1);
     }
 }

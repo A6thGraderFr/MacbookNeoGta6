@@ -473,7 +473,23 @@ pub fn load(path: PathBuf) {
             ),
         }
     }
+    // On a Mac an option the file leaves at default takes the Mac's value
+    // (`larp_game::settings::MAC_DEFAULTS`, made for the 8 GB MacBook Neo); one the file or
+    // the menu sets keeps that, and a variable still wins over both. Set to `default` in
+    // the menu, an option has the title's own value for the rest of the run, and the Mac's
+    // again from the next start.
+    let mac = crate::platform::mac_defaults();
+    let mut from_mac = Vec::new();
     for o in &mut opts {
+        if mac
+            && o.wanted.is_none()
+            && let Some(i) = larp_game::settings::mac_default(o.def)
+        {
+            o.wanted = Some(i);
+            if o.env.is_none() {
+                from_mac.push(format!("{}={}", o.def.key, o.def.choices[i].text));
+            }
+        }
         o.running = o.wanted;
         if o.def.target != Target::Language || o.written().is_some() {
             ours(o.def.target, o.written());
@@ -511,6 +527,14 @@ pub fn load(path: PathBuf) {
             format!("; fixed by the environment: {}", fixed.join(", "))
         }
     );
+    if !from_mac.is_empty() {
+        println!(
+            "settings       Mac defaults (MacBook Neo, LARP_MAC_DEFAULTS=0 turns them off): {} options the file \
+             leaves at default: {}",
+            from_mac.len(),
+            from_mac.join(", ")
+        );
+    }
     for o in opts.iter().filter(|o| matches!(o.def.target, Target::OutputSize { .. })) {
         let given = match (&o.env, o.running) {
             (Some((_, v)), _) => format!("{} from {}", o.number(*v), o.def.env.unwrap_or_default()),

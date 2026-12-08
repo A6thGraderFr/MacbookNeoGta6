@@ -12,9 +12,35 @@ Branch: `claude/intelligent-goodall-9g1pou`. Nothing here has run on a Mac yet.
 - `larp-hle/settings.rs`, `larp-game/settings.rs`: "3 levels down"; Mac default 2.
 - `pipeline/make.rs`: AMD leave-outs via `is_amd()`; `LARP_KEEP_DRAWN` off on Mac.
 - `mac/Start on Mac.command`, `.github/workflows/mac-kit.yml`, `docs/macos.md`, README.
-- Frame cap raised from 30 to 60 in the launcher (`LARP_FRAME_RATE=60` plus `settings.ini`).
-  No visual change; it only matters if the Mac beats 30 fps. An older `settings.ini` with 30
-  is overridden by the env var.
+- (Superseded below) The launcher once forced a 60 fps cap; the cap is 30 again, from
+  `MAC_DEFAULTS`.
+
+## Done (performance pass for the 8 GB MacBook Neo)
+- `larp-game/settings.rs` `MAC_DEFAULTS`: only `frame_rate = 30` (the owner wants the picture,
+  effects and sound at the title's own settings; an earlier pass that lowered ~60 of them was
+  taken back). Applied in `larp-hle/settings.rs` `load` where the file says `default`.
+- `larp-gpu/watch.rs` hot pages (`LARP_WATCH_HOT`, default 100 ms on Mac): a 64 KiB page found
+  written within the window of its re-arming is not re-armed for 1 s (write watch: GetWriteWatch
+  without reset + ResetWriteWatch on the other written runs; guards: the block is left open,
+  never in `clean`). Unit tests in `hot_tests`. Measure: fault counts / `guards` time on the
+  frame line with and without `LARP_WATCH_HOT=0`.
+- `larp-hle/modules/dstorage.rs`: on Mac, workers default to cores − 2 (min 2) and run at
+  below-normal priority (test `worker_tests`). `dstorage/store.rs`: on Mac the cap defaults to
+  24 GB and the writer's queue to 64 MiB.
+- BCPack decoder looked at: allocations per call are small next to the rANS work; not changed
+  without test vectors (bit-exactness).
+- `larp-gpu/frame.rs`: even pacing defaults on under `mac_defaults()`.
+- `larp-gpu/pipeline/blobs.rs`: on macOS the blob folder is `blobs-mac-<fnv(wine version,
+  darwin release)>`; `VKD3D_CONFIG` is not touched on macOS.
+- Launcher: only the two lines forcing 60 fps removed (`LARP_FRAME_RATE=60`, `frame_rate = 60`).
+  An older `data/7952987A/settings.ini` with `frame_rate = 60` still wins: delete that line.
+
+## Looked at, not changed (needs a Mac to measure)
+- Card-side copies of big title buffers (`shadow.rs` `card_for`) double their memory on unified
+  memory with no bus to save; but the card path finds shader writes the host path misses
+  (missing walls), so not turned off.
+- `LARP_GUARD_HOT`, `LARP_WINE_NO_SPARSE`, `LARP_LOOP_EXIT`, `LARP_JOIN_EDGES` are documented in
+  `docs/environment-variables.md` but do not exist in this fork's code.
 
 ## Verified
 - `cargo check --target x86_64-pc-windows-msvc --workspace --all-targets` passes (no new warnings).

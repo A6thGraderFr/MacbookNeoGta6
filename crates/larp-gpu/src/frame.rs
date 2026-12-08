@@ -38,11 +38,20 @@ static FRAME: AtomicU64 = AtomicU64::new(0);
 static LAST_BEGIN: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// `LARP_EVEN_PACING=1`: frames begin at least one interval apart, never
-/// sooner to catch up (see [`wait`]). Off unless set. (Zelbrad/VIda-LARP 6426a77.)
+/// sooner to catch up (see [`wait`]). (Zelbrad/VIda-LARP 6426a77.)
+///
+/// On by default on a Mac (`crate::platform::mac_defaults`), off elsewhere;
+/// `LARP_EVEN_PACING=0` turns it off there. A Mac that only just makes the
+/// 30 cap misses a tick now and then; on the grid the frame after a late one
+/// begins at once to catch up, so the frames on the screen come 45 ms then
+/// 21 ms apart, which looks worse than a steady 33.
 fn even_pacing() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_EVEN_PACING").is_ok_and(|v| v.trim() == "1");
+        let on = match std::env::var("LARP_EVEN_PACING") {
+            Ok(v) => v.trim() == "1",
+            Err(_) => crate::platform::mac_defaults(),
+        };
         if on {
             tracing::info!("frame pacing: even (a frame begins at least one interval after the last, never sooner to catch up)");
         }

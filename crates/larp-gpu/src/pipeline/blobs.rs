@@ -74,6 +74,8 @@ fn entries() -> Option<PathBuf> {
             .get_or_init(|| {
                 if crate::pix::capturing() {
                     dir.join("blobs-pix")
+                } else if let Some(host) = mac_host() {
+                    dir.join(format!("blobs-{host}"))
                 } else if let Some(host) = vkd3d_host() {
                     dir.join(format!("blobs-{host}"))
                 } else {
@@ -82,6 +84,40 @@ fn entries() -> Option<PathBuf> {
             })
             .clone(),
     )
+}
+
+/// On a Mac (Wine on macOS, D3DMetal), the entries' folder: `mac-` and 16 hex digits of a hash
+/// of Wine's version and the macOS kernel's release. `None` off macOS.
+///
+/// D3DMetal is not vkd3d-proton: its blobs have no vkd3d-proton header for [`vkd3d_host`] to
+/// read, and whatever the first 48 bytes of a blob of ours hold there (a varying part would
+/// make a new, empty folder at every start, and every pipeline would be compiled anew at every
+/// start: an hour on a MacBook Neo) is not a name for what D3DMetal takes. A new CrossOver or
+/// Game Porting Toolkit (Wine's version) or a macOS update (Metal's compiler) starts a new
+/// folder; within one, a blob the host refuses is compiled again and written over.
+fn mac_host() -> Option<&'static str> {
+    static HOST: OnceLock<Option<String>> = OnceLock::new();
+    HOST.get_or_init(|| {
+        let wine = crate::platform::wine_host().filter(|w| w.is_macos())?;
+        let hash = mac_host_hash(&wine.version, &wine.release);
+        let host = format!("mac-{hash:016x}");
+        tracing::info!(
+            folder = %format!("blobs-{host}"),
+            wine = %wine.version,
+            darwin = %wine.release,
+            "pipeline blobs: this Mac's entries (Wine's version and the macOS kernel's release)"
+        );
+        Some(host)
+    })
+    .as_deref()
+}
+
+/// [`mac_host`]'s hash: FNV-1a, 64 bits, of the two texts with a separator between.
+fn mac_host_hash(wine_version: &str, darwin_release: &str) -> u64 {
+    [wine_version.as_bytes(), b"\0".as_slice(), darwin_release.as_bytes()]
+        .concat()
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }
 
 /// Under vkd3d-proton, what it takes a cached blob by, as 16 hex digits:
@@ -179,7 +215,8 @@ const APP_CACHE: &str = "pipeline_library_app_cache";
 /// vkd3d-proton reads `VKD3D_CONFIG` once, when the first
 /// device is made, from this process's environment.
 pub(crate) fn prepare_host() {
-    if DIR.get().is_none() || !crate::host::on_wine() {
+    // On macOS the host is D3DMetal, which reads no `VKD3D_CONFIG`.
+    if DIR.get().is_none() || !crate::host::on_wine() || crate::platform::on_macos() {
         return;
     }
     let config = std::env::var("VKD3D_CONFIG").unwrap_or_default();
