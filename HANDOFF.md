@@ -1,6 +1,30 @@
 # Handoff: Mac port state (December 2026)
 
-Branch: `claude/adoring-pasteur-wiqe0c` (also pushed to `main`). Nothing here has run on a Mac yet.
+Everything is on `main`. Nothing here has run on a Mac yet.
+
+## Status in plain words (8 December 2026)
+- **Where the code is:** all work is in `main` (head `7c9148d`). PR 1 and PR 2 came from
+  `claude/intelligent-goodall-9g1pou`, PR 3 from `claude/adoring-pasteur-wiqe0c`, and four
+  later commits went straight to `main` from that second branch. No branch holds anything
+  `main` lacks.
+- **Does it build:** the whole workspace type-checks for Windows (`cargo check`, re-run on
+  `main` at `7c9148d`). clippy finds nothing on lines the Mac work wrote; its findings are in
+  upstream code. A real Windows build (`cargo build --release`) has not finished anywhere yet:
+  the Mac kit workflow's only run was stopped when Actions were turned off.
+- **Does it run on a Mac:** unknown. The first blocker to look for is whether D3DMetal offers
+  the D3D12 interfaces larp needs (see "Unverified assumptions").
+- **What it does for speed, with no visual change:** steadier frame pacing, precise short
+  waits under Wine, the game's busy-waits rest instead of holding a fast core, write
+  tracking skips pages the game rewrites every frame, asset streaming runs below the game's
+  threads and reuses its buffers, the shader store is mapped from disk instead of copied.
+- **What still lowers the picture (from the first pass, your call):** the launcher writes
+  `texture_detail = 2` (2 levels down) and `scaling_mode = 1/2` (half render size) into
+  `data/7952987A/settings.ini`, and larp defaults texture detail to 2 on a Mac. The 30 fps
+  cap stays. To get the full picture back: launcher `--textures 0`, and set
+  `scaling_mode` back in F10 or delete that line from `settings.ini`. Memory may then run out
+  on 8 GB.
+- **To try it:** turn Actions back on, run "Mac kit", download `larp-mac-kit`, follow
+  `docs/macos.md`. Send back `logs/play-*.log` from the first run.
 
 ## Done
 - `crates/larp-gpu/src/platform.rs`: Wine / macOS detection (`wine_get_host_version`),
@@ -105,6 +129,9 @@ Branch: `claude/adoring-pasteur-wiqe0c` (also pushed to `main`). Nothing here ha
   efficiency pass's `spin_tests`, the append test and `scratch_tests` (same way).
 - Launcher: `bash -n` only. The Mac kit workflow has not completed a run yet (Actions were
   turned off after the first start).
+- Re-checked on `main` at `7c9148d` (8 December): `cargo check --target x86_64-pc-windows-msvc
+  --workspace --all-targets` passes with only the old warnings; `cargo clippy` findings in the
+  files changed since PR 3 are all on lines from upstream commits.
 
 ## Unverified assumptions
 - Whether D3DMetal exposes `ID3D12Device10` / `ID3D12GraphicsCommandList7` (needed even
