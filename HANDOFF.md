@@ -3,16 +3,19 @@
 Everything is on `main`. Nothing here has run on a Mac yet.
 
 ## Status in plain words (8 December 2026)
-- **Where the code is:** all work is in `main` (head `7c9148d`). PR 1 and PR 2 came from
+- **Where the code is:** all work is in `main`. PRs 1, 2, 4 and 5 came from
   `claude/intelligent-goodall-9g1pou`, PR 3 from `claude/adoring-pasteur-wiqe0c`, and four
-  later commits went straight to `main` from that second branch. No branch holds anything
-  `main` lacks.
-- **Does it build:** the whole workspace type-checks for Windows (`cargo check`, re-run on
-  `main` at `7c9148d`). clippy finds nothing on lines the Mac work wrote; its findings are in
-  upstream code. A real Windows build (`cargo build --release`) has not finished anywhere yet:
+  commits went straight to `main` from that second branch.
+- **Does it build:** the whole workspace type-checks for Windows (`cargo check`, re-run after
+  PR 5). clippy finds nothing on lines the Mac work wrote; its findings are in upstream code. A real Windows build (`cargo build --release`) has not finished anywhere yet:
   the Mac kit workflow's only run was stopped when Actions were turned off.
 - **Does it run on a Mac:** unknown. The first blocker to look for is whether D3DMetal offers
   the D3D12 interfaces larp needs (see "Unverified assumptions").
+- **Biggest speed change (PR 5):** game memory is copied inside the process under Wine
+  instead of through Windows calls (`LARP_WINE_IN_PLACE`). On CrossOver 24, GPTK 2 and
+  Whisky every such read froze the whole game (thousands a frame); on newer CrossOver it
+  still saves a system call per copy, and every write-back skips a wineserver request.
+  Run `Start on Mac.command --check-copies` first on the Mac: it tests this under your Wine.
 - **What it does for speed, with no visual change:** steadier frame pacing, precise short
   waits under Wine, the game's busy-waits rest instead of holding a fast core, write
   tracking skips pages the game rewrites every frame, asset streaming runs below the game's
@@ -94,6 +97,47 @@ Everything is on `main`. Nothing here has run on a Mac yet.
   bounce; zlib stage before BCPack), up to 4 MiB each (`SCRATCH_KEEP`), larger requests get
   their own. Test `scratch_tests`.
 
+## Done (PR 5: copies of game memory inside the process under Wine)
+- Found in Wine's source (`dlls/ntdll/unix/virtual.c`, `server/mach.c`): up to Wine 9.10,
+  `NtReadVirtualMemory` of the own process is a `read_process_memory` wineserver request; on
+  macOS the server answers it with `task_suspend` of the whole process, `mach_vm_read`,
+  `task_resume`. Wine 9.20 and 10.0 read the own process locally (a `memmove` under
+  `__TRY` after touching each destination page). `NtWriteVirtualMemory` is a server request
+  (`mach_vm_write` on macOS) in every version. larp read write-watched heaps and the 4 MiB
+  windows through `ReadProcessMemory` (`host::read_to`), wrote what shaders wrote back with
+  `ReadProcessMemory` used as a write under Wine (`host::write_mapped`), and made CPU title
+  copies the same way (`host::copy_mapped`). CrossOver 24 is Wine 9.0, GPTK 2 is CrossOver
+  24, Whisky and GPTK 1 are Wine 7.7.
+- `safecopy.rs` `wine`: those copies are made with a second `rep movsb` routine
+  (`larp_copy_wine`) whose faults (access violation, in-page error, guard page) go to its
+  failure return, then the old kernel path runs unchanged. Only where each title side lies in
+  one title reservation (`regions::in_title_reserved`, a new set of every `XMemVirtualAlloc`
+  range: never a thread stack), and with each title side held against the runtime's remaps
+  (`watch::title_memory_reading_now`; a remap under way sends the copy the old way).
+  `LARP_WINE_IN_PLACE` (default `mac_defaults()` under Wine; `1` any Wine; `0` off). Counted
+  in `WINE_COPIES`, logged once a minute beside the memory line (`hostmem::second`).
+- `watch.rs`: the write-guard handler leaves faults alone on a thread inside `our_write`
+  (`HOLDS_GUARDS`; it held the guards' lock and would have locked it again), and the gap
+  handler does not wait on a copy-in-place fault of a thread holding a `Reading`
+  (`READS_HELD`; the remap would wait for that read, the read for the fault). The second also
+  covers upstream's own in-place read (`safecopy::read`), a latent hang.
+- `tools/wine-copy-check`: a standalone exe with the same routine and handler that checks a
+  good copy, no-access, uncommitted and guard pages, a write into write-watched memory (and
+  that `GetWriteWatch` reports it), a write into a read-only page, and times
+  `ReadProcessMemory` / `NtWriteVirtualMemory` against the copy. Built by the Mac kit
+  workflow into `bin/`; `Start on Mac.command --check-copies` runs it under the kit's Wine.
+
+## Bug scan (8 December, after PR 4)
+- Read this fork's own Mac code: precise naps (`platform::nap`), resting busy-waits
+  (`framewaits`), hot pages (`watch::Hot`), reused streaming buffers (`dstorage::Scratch`:
+  every reader fills what it reads, short file reads fail), the mapped shader store
+  (`created::stored_containers`: never unmapped while held, never cut below the mapped length
+  by `append`). No bug found.
+- Workspace clippy, grouped by lint: style and complexity only; `unused_assignments` at
+  `fsr.rs:255` is a false positive (read through the descriptor chain's raw pointer).
+- Found and fixed: the gap handler's hang for a faulting in-place read holding a `Reading`
+  (above). shellcheck on the launcher: only SC2155 (style).
+
 ## Where the memory goes (from the code; Mac figures still to be read)
 - The title plans for Series S's 7,776 MiB (`console.rs`); its physical pages are pagefile
   sections, which Wine on macOS backs with an unlinked temp file (sparse; dirty pages page out
@@ -133,7 +177,16 @@ Everything is on `main`. Nothing here has run on a Mac yet.
   --workspace --all-targets` passes with only the old warnings; `cargo clippy` findings in the
   files changed since PR 3 are all on lines from upstream commits.
 
+- PR 5: `cargo check` of the workspace and of `larp-gpu --features diagnostics --tests`
+  pass with only the old warnings; clippy adds nothing on the changed lines. The check tool
+  builds for `x86_64-pc-windows-gnu` and checks for `-msvc`. It could not be run here: Wine
+  9.0 installs in this container but aborts in its own loader (`free(): invalid pointer`)
+  before any Windows code runs. Nothing of PR 5 has run under Wine yet.
+
 ## Unverified assumptions
+- PR 5: that CrossOver's and Apple's Wine builds keep upstream's `NtReadVirtualMemory` and
+  `server/mach.c` (they are patched forks); that Rosetta reports the exact `rep movsb`
+  address on a fault (upstream's in-place reads already rely on it on a Mac).
 - Whether D3DMetal exposes `ID3D12Device10` / `ID3D12GraphicsCommandList7` (needed even
   with `assume`), mesh shaders and SM 6.6 on the A18 Pro. GPTK 4 reports FL 12_2 on M5.
 - `CX_GRAPHICS_BACKEND=d3dmetal` as CrossOver's backend switch (the launcher sets it; the
@@ -150,7 +203,9 @@ Everything is on `main`. Nothing here has run on a Mac yet.
 
 ## Next steps, by value
 1. Run the Mac kit workflow; fix the Windows build if it fails.
-2. First Mac run: read the `host device:` lines (adapter, barriers, mesh shaders, wave lanes).
+2. On the Mac: `Start on Mac.command --check-copies` (all PASS expected; the timing line says
+   what Wine's own copy costs there), then the first run: read the `host device:` lines
+   (adapter, barriers, mesh shaders, wave lanes) and the once-a-minute copy line.
 3. If D3DMetal lacks the enhanced-barrier interfaces: a legacy `ResourceBarrier` fallback in
    `crates/larp-gpu/src/barriers.rs` (layouts map to states; buffers need state tracking).
 4. Compact always-on FPS counter (was started then dropped): reuse the sampler in

@@ -1,0 +1,14 @@
+# A check of the in-process title memory copy (larp-gpu `safecopy::wine`) under
+# the Wine on this machine: built on its own, not part of the larp workspace.
+# The Mac kit has it as bin/wine-copy-check.exe ("Start on Mac.command" --check-copies).
+[package]
+name = "wine-copy-check"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "GPL-3.0-or-later"
+
+[workspace]
+
+[profile.release]
+opt-level = 2

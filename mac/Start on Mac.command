@@ -22,9 +22,11 @@ TEXTURES=2
 CONSOLE=series-s
 HUD=1
 PICK=0
+CHECK=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --pick-game) PICK=1 ;;
+    --check-copies) CHECK=1 ;;
     --textures) shift; TEXTURES="${1:-2}" ;;
     --series-x) CONSOLE=series-x ;;
     --no-hud) HUD=0 ;;
@@ -104,6 +106,21 @@ else
     WINEDEBUG=-all "$WINE" wineboot -u >/dev/null 2>&1
   fi
   export WINEDLLOVERRIDES="dxgi,d3d12,d3d11=b;${WINEDLLOVERRIDES:-}"
+fi
+
+# --- --check-copies: test the in-process memory copy under this Wine, then stop
+if [ "$CHECK" = 1 ]; then
+  CHECKER="$HERE/bin/wine-copy-check.exe"
+  [ -f "$CHECKER" ] || die "bin/wine-copy-check.exe is missing from this kit."
+  say "Checking larp's in-process memory copy under this Wine"
+  WINEDEBUG=-all "$WINE" ${PREFIX_ARGS[@]+"${PREFIX_ARGS[@]}"} "$(winpath "$CHECKER")" 2>&1 | tee "$LOGS/check-copies.log"
+  status=${PIPESTATUS[0]}
+  if [ "$status" = 0 ]; then
+    echo "All checks passed. The in-process copy is on by default (LARP_WINE_IN_PLACE=0 turns it off)."
+  else
+    echo "A check failed (exit $status). Start the game with LARP_WINE_IN_PLACE=0 and send logs/check-copies.log."
+  fi
+  printf 'Press Return to close.'; read -r _; exit "$status"
 fi
 
 # --- the game --------------------------------------------------------------
