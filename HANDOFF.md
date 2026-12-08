@@ -8,8 +8,10 @@ compatibility check, merged last). Nothing here has run on a Mac yet.
   `claude/intelligent-goodall-9g1pou`, PR 3 from `claude/adoring-pasteur-wiqe0c`, and four
   commits went straight to `main` from that second branch.
 - **Does it build:** the whole workspace type-checks for Windows (`cargo check`, re-run after
-  PR 6). clippy finds nothing on lines the Mac work wrote; its findings are in upstream code. A real Windows build (`cargo build --release`) has not finished anywhere yet:
-  the Mac kit workflow's only run was stopped when Actions were turned off.
+  PR 6). clippy finds nothing on lines the Mac work wrote; its findings are in upstream code.
+  **The real Windows build works:** Actions are on again and the "Mac kit" workflow builds
+  `larp.exe` in release (`cargo build --release -p larp` on `windows-latest`) and packs the kit;
+  it passed on `main` after PRs 4 and 5 and on every PR 6 commit (see "Verified").
 - **Does it run on a Mac:** unknown. It needs **Wine 9.0 or newer: CrossOver 24 or newer**.
   Whisky and other Wine 7.7 / 8.0 builds cannot map the game's memory (see "macOS
   compatibility check"); the launcher and larp now say so. The next blocker to look for is
@@ -34,8 +36,8 @@ compatibility check, merged last). Nothing here has run on a Mac yet.
   cap stays. To get the full picture back: launcher `--textures 0`, and set
   `scaling_mode` back in F10 or delete that line from `settings.ini`. Memory may then run out
   on 8 GB.
-- **To try it:** turn Actions back on, run "Mac kit", download `larp-mac-kit`, follow
-  `docs/macos.md`. Send back `logs/play-*.log` from the first run.
+- **To try it:** Actions tab, latest "Mac kit" run on `main`, download `larp-mac-kit`, follow
+  `docs/macos.md` (CrossOver 24 or newer). Send back `logs/play-*.log` from the first run.
 
 ## Done
 - `crates/larp-gpu/src/platform.rs`: Wine / macOS detection (`wine_get_host_version`),
@@ -241,8 +243,9 @@ compatibility check, merged last). Nothing here has run on a Mac yet.
   diagnostics --tests`; `cargo clippy` adds nothing in the changed code.
 - `platform.rs` tests pass (run on Linux by including the file in a scratch crate); so do the
   efficiency pass's `spin_tests`, the append test and `scratch_tests` (same way).
-- Launcher: `bash -n` only. The Mac kit workflow has not completed a run yet (Actions were
-  turned off after the first start).
+- Launcher: `bash -n` and shellcheck (style warnings only). The Mac kit workflow (release
+  build of `larp.exe`, the copy check tool, SDL3, the zipped kit with the launcher) passed on
+  `main` at `7c9148d`, `04bf56c` and `7be4f5f`, and on PR 6's commits; a kit is about 12 MB.
 - Re-checked on `main` at `7c9148d` (8 December): `cargo check --target x86_64-pc-windows-msvc
   --workspace --all-targets` passes with only the old warnings; `cargo clippy` findings in the
   files changed since PR 3 are all on lines from upstream commits.
@@ -285,7 +288,7 @@ compatibility check, merged last). Nothing here has run on a Mac yet.
   macOS ignores hard affinity, so it should have no effect there; check the log line.
 
 ## Next steps, by value
-1. Run the Mac kit workflow; fix the Windows build if it fails.
+1. Download the latest Mac kit from `main` (the workflow builds; nothing to fix there).
 2. On the Mac (CrossOver 24 or newer): `Start on Mac.command --check-copies` (all PASS expected; the timing line says
    what Wine's own copy costs there), then the first run: read the `host device:` lines
    (adapter, barriers, mesh shaders, wave lanes), the once-a-minute copy line, and the memory
