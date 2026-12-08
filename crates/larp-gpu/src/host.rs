@@ -2011,6 +2011,7 @@ fn create() -> windows::core::Result<Host> {
                  Windows driver's workarounds stay off whatever vendor the adapter reports; its memory is \
                  the Mac's, shared with the CPU"
             );
+            unified_probe(&device);
         }
         // The RX 6000 workarounds (AMD RDNA 2 under Windows): by the card's generation, its PCI
         // device id (`crate::amdgen`), where the table knows it; else by what the driver lacks:
@@ -2183,6 +2184,148 @@ pub(crate) fn unified_memory(device: &ID3D12Device) -> bool {
 
 /// [`unified_memory`]'s last answer.
 static UNIFIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the host can let the card read the process's own memory where it
+/// lies, said once at the device's making on a Mac (`LARP_UMA_PROBE=0`
+/// skips it). Every title buffer the card reads is a second copy today
+/// (`crate::shadow`), and on a Mac both copies are the same RAM: a heap
+/// opened over title memory would be the copy, with nothing copied and
+/// nothing held twice. Tried on 64 KiB of the process's own: a heap from
+/// a `VirtualAlloc` (the title's own allocations), from a pagefile
+/// section (its physical pages, `larp_hle` xmem), and from a range inside
+/// an allocation (`ID3D12Device13`, views at any address), each with a
+/// buffer placed in it. Only said; nothing goes by the answers yet.
+fn unified_probe(device: &ID3D12Device) {
+    if std::env::var("LARP_UMA_PROBE").is_ok_and(|v| v.trim() == "0") {
+        return;
+    }
+    let mut arch = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
+    // SAFETY: each query writes the structure of the size given.
+    let coherent = unsafe {
+        device.CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE1, (&raw mut arch).cast(), size_of_val(&arch) as u32)
+    }
+    .is_ok()
+        && arch.CacheCoherentUMA.as_bool();
+    let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();
+    // SAFETY: as above.
+    let tiled = unsafe {
+        device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, (&raw mut options).cast(), size_of_val(&options) as u32)
+    }
+    .map_or(-1, |()| options.TiledResourcesTier.0);
+    let mut options16 = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
+    // SAFETY: as above.
+    let upload_heap = unsafe {
+        device.CheckFeatureSupport(
+            D3D12_FEATURE_D3D12_OPTIONS16,
+            (&raw mut options16).cast(),
+            size_of_val(&options16) as u32,
+        )
+    }
+    .is_ok()
+        && options16.GPUUploadHeapSupported.as_bool();
+    let from_address = probe_heap_from(device, |device3: &ID3D12Device3, at, _| {
+        // SAFETY: `at` is the base of a live allocation of ours.
+        unsafe { device3.OpenExistingHeapFromAddress::<ID3D12Heap>(at) }
+    });
+    let from_section = probe_heap_from_section(device);
+    let from_range = match device.cast::<ID3D12Device13>() {
+        Err(_) => "no (no ID3D12Device13)".to_owned(),
+        Ok(device13) => probe_heap_from(device, |_: &ID3D12Device3, at, size| {
+            // SAFETY: the second half of a live allocation of ours.
+            unsafe { device13.OpenExistingHeapFromAddress1::<ID3D12Heap>(at.cast::<u8>().add(size / 2).cast(), size / 2) }
+        }),
+    };
+    tracing::info!(
+        cache_coherent = coherent,
+        tiled_resources_tier = tiled,
+        gpu_upload_heap = upload_heap,
+        heap_from_address = %from_address,
+        heap_from_section = %from_section,
+        heap_from_range = %from_range,
+        "host device: unified memory: can the GPU read game memory where it lies (no second copy)? \
+         LARP_UMA_PROBE=0 skips this check"
+    );
+}
+
+/// Bytes each heap of [`unified_probe`] is tried with.
+const PROBE_BYTES: usize = 64 << 10;
+
+/// [`unified_probe`]'s try of `open` over [`PROBE_BYTES`] twice over of the
+/// process's own memory, freed after.
+fn probe_heap_from(
+    device: &ID3D12Device,
+    open: impl FnOnce(&ID3D12Device3, *const std::ffi::c_void, usize) -> windows::core::Result<ID3D12Heap>,
+) -> String {
+    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+    let Ok(device3) = device.cast::<ID3D12Device3>() else {
+        return "no (no ID3D12Device3)".to_owned();
+    };
+    let size = 2 * PROBE_BYTES;
+    // SAFETY: a fresh allocation of our own.
+    let at = unsafe { VirtualAlloc(std::ptr::null(), size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+    if at.is_null() {
+        return "not tried (no memory)".to_owned();
+    }
+    let said = probe_said(device, open(&device3, at, size));
+    // SAFETY: ours, and the heap and its buffer are released in `probe_said`.
+    unsafe { VirtualFree(at, 0, MEM_RELEASE) };
+    said
+}
+
+/// [`unified_probe`]'s try of a heap over a pagefile section.
+fn probe_heap_from_section(device: &ID3D12Device) -> String {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Memory::{CreateFileMappingW, PAGE_READWRITE};
+    let Ok(device3) = device.cast::<ID3D12Device3>() else {
+        return "no (no ID3D12Device3)".to_owned();
+    };
+    // SAFETY: plain section creation.
+    let section = unsafe {
+        CreateFileMappingW(INVALID_HANDLE_VALUE, std::ptr::null(), PAGE_READWRITE, 0, PROBE_BYTES as u32, std::ptr::null())
+    };
+    if section.is_null() {
+        return "not tried (no section)".to_owned();
+    }
+    // SAFETY: a live section of ours.
+    let said = probe_said(device, unsafe { device3.OpenExistingHeapFromFileMapping::<ID3D12Heap>(HANDLE(section)) });
+    // SAFETY: our handle; the heap is released in `probe_said`.
+    unsafe { CloseHandle(section) };
+    said
+}
+
+/// What a heap of [`unified_probe`]'s allowed: its size, and whether a
+/// buffer as wide was placed in it. The heap and the buffer are released
+/// here.
+fn probe_said(device: &ID3D12Device, heap: windows::core::Result<ID3D12Heap>) -> String {
+    let heap = match heap {
+        Ok(heap) => heap,
+        Err(e) => return format!("no ({:#010x})", e.code().0),
+    };
+    // SAFETY: a live heap.
+    let desc = unsafe { heap.GetDesc() };
+    let buffer = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Width: desc.SizeInBytes.max(1),
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        Flags: D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER,
+        ..Default::default()
+    };
+    let mut placed: Option<ID3D12Resource> = None;
+    // SAFETY: plain creation in a live heap, at its start.
+    let made = unsafe { device.CreatePlacedResource(&heap, 0, &buffer, D3D12_RESOURCE_STATE_COMMON, None, &mut placed) };
+    format!(
+        "yes, {} KiB, a buffer placed in it: {}",
+        desc.SizeInBytes >> 10,
+        match made {
+            Ok(()) => "yes".to_owned(),
+            Err(e) => format!("no ({:#010x})", e.code().0),
+        }
+    )
+}
 
 /// Whether the host device's memory is unified ([`unified_memory`]); false
 /// before the device is made.

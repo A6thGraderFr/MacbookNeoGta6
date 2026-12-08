@@ -69,6 +69,40 @@ Options (run from Terminal): `./Start\ on\ Mac.command --textures 3` for the low
   and sleeps a frame instead. A window merely covered by others is not detected: keep it visible.
 - `LARP_MAC_DEFAULTS=0` turns the Mac defaults off; `=1` forces them on.
 
+## Why it needs so much memory
+
+The game is a Series S title and plans for 7.6 GB of memory of its own, the console's
+amount; it sizes its streaming pools from that, not from the Mac. larp then holds a second
+copy of what the GPU reads, because the console's GPU reads the game's memory in its own
+layout and a PC GPU cannot:
+
+- **Textures**: each texture the game loads whole sits in its memory and again in the GPU's
+  layout. Streamed mip levels are the exception: they go straight to the GPU's copy.
+- **Buffers**: each game buffer a draw uses gets a copy the GPU reads, brought up to date from
+  the game's memory before each submission. Big ones (1 MB and up, while the budget allows)
+  also get a side the CPU fills, and, where shaders write them, one more the GPU compares
+  against to find what they wrote.
+- **Memory outside buffers**: what draws read from the game's own allocator is copied in 4 MB
+  windows. One measured PC run held 3.3 GB of these windows during gameplay.
+- On top of that: macOS, Wine, Rosetta's translated code and D3DMetal's compiled pipelines.
+
+On a Mac all of these copies are the same RAM, so the copies are pure duplication there. The
+fix that keeps every texture and effect is to let the GPU read the game's memory where it lies.
+Whether D3DMetal allows that is checked at start:
+
+    host device: unified memory: can the GPU read game memory where it lies ...
+      heap_from_address=... heap_from_section=... heap_from_range=...
+
+`yes ... a buffer placed in it: yes` on these means a copy-free path for buffers can be built;
+`no` means the copies have to stay. Send that line from your first run.
+
+Once a minute the log also says where the layer's memory is:
+
+- `memory: process ... MB private and resident; host copies of title memory ...`: the copies,
+  the windows and the snapshot buffers.
+- `the layer's memory on the host device, MB: ...`: the GPU side by purpose (streamed textures,
+  the game's textures, copies, ray tracing, ...), what the system counts, and the budget line.
+
 ## Reading what happened
 
 Logs are in `logs/` beside the launcher. Look for:

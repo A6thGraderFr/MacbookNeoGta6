@@ -35,6 +35,29 @@ Branch: `claude/intelligent-goodall-9g1pou`. Nothing here has run on a Mac yet.
 - Launcher: only the two lines forcing 60 fps removed (`LARP_FRAME_RATE=60`, `frame_rate = 60`).
   An older `data/7952987A/settings.ini` with `frame_rate = 60` still wins: delete that line.
 
+## Done (memory pass)
+- `larp-gpu/host.rs` `unified_probe` (Mac only, `LARP_UMA_PROBE=0` skips): logs whether
+  D3DMetal opens a heap over the process's own memory (`OpenExistingHeapFromAddress`, over a
+  pagefile section `OpenExistingHeapFromFileMapping`, over a range `OpenExistingHeapFromAddress1`)
+  and places a buffer in it, plus CacheCoherentUMA, tiled tier and GPU upload heaps. Nothing
+  goes by it yet: it decides whether a copy-free path for title buffers on a Mac is possible.
+- `larp-gpu/hostmem.rs`: with the Mac defaults the per-pool memory line (and the card budget
+  line) is written at info level once a minute, so a plain log says where the memory went.
+- `docs/macos.md` "Why it needs so much memory".
+
+## Where the memory goes (from the code; Mac figures still to be read)
+- The title plans for Series S's 7,776 MiB (`console.rs`); its physical pages are pagefile
+  sections, which Wine on macOS backs with an unlinked temp file (sparse; dirty pages page out
+  to that file uncompressed, macOS's compressor does not take them).
+- Second copies of what the GPU reads (`shadow.rs`): title buffers, big ones with a staging side
+  and a "before" twin (3x), 4 MiB windows outside buffers (3.3 GB in one PC run, about half ever
+  asked for), CPU snapshots of declared write ranges (pool keeps up to 512 MB), textures loaded
+  whole (title memory and host texture; streamed mips go straight to the host texture).
+- Shader containers and translations are kept for the run (`pipeline.rs` `KEPT`; logged at
+  debug with the memory line in diagnostics builds).
+- Not changed: the window grid (a 256 KiB grid tripled copying per frame), the snapshot pool
+  size and card copies (both trade RAM for CPU time; the memory line shows which is larger).
+
 ## Looked at, not changed (needs a Mac to measure)
 - Card-side copies of big title buffers (`shadow.rs` `card_for`) double their memory on unified
   memory with no bus to save; but the card path finds shader writes the host path misses
