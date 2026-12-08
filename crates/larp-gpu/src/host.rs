@@ -12781,6 +12781,13 @@ fn read_to(src: *const u8, dst: *mut u8, len: usize, in_place: bool) -> bool {
     if in_place && crate::safecopy::read(src, dst, len) {
         return true;
     }
+    // Under Wine with the Mac defaults: in the process all the same, as Wine
+    // 9.20 and later read their own process; older Wines stop every thread
+    // of the process for the kernel's read on macOS (`crate::safecopy::wine`).
+    let title = if in_place { crate::safecopy::Title::Source } else { crate::safecopy::Title::Both };
+    if crate::safecopy::wine(src, dst, len, title) {
+        return true;
+    }
     if !in_place {
         crate::safecopy::not_in_place(0, len);
         crate::safecopy::step_read(crate::safecopy::how::TITLE_DST);
@@ -12850,7 +12857,16 @@ pub(crate) fn write_mapped(dst: *mut u8, src: *const u8, len: usize) {
     };
     // (timed with `crate::vmcalls` in diagnostics builds)
     let write = |at: usize, n: usize| crate::vmcalls::timed(|| write(at, n), |_| crate::vmcalls::Vm::Write);
-    if len == 0 || write(dst as usize, len) {
+    if len == 0 {
+        return;
+    }
+    // Under Wine with the Mac defaults: in the process, with no wineserver
+    // request (`crate::safecopy::wine`); a page that faults sends the whole
+    // range the old way below.
+    if wine && crate::safecopy::wine(src, dst, len, crate::safecopy::Title::Destination) {
+        return;
+    }
+    if write(dst as usize, len) {
         return;
     }
     for_pieces(dst as usize, len, 64 << 10, |at, n| {

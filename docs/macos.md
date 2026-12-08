@@ -28,7 +28,10 @@ and the `.rpf` archives). This repository contains none.
    game window is hidden.
 
 Options (run from Terminal): `./Start\ on\ Mac.command --textures 3` for the lowest textures,
-`--pick-game` to choose the game folder again, `--no-hud` to hide Apple's performance HUD.
+`--pick-game` to choose the game folder again, `--no-hud` to hide Apple's performance HUD,
+`--check-copies` to test larp's in-process memory copy under your Wine without starting the
+game (it prints PASS or FAIL per check and how long Wine's own copy takes; the output is also
+in `logs/check-copies.log`).
 
 ## What the Mac changes do
 
@@ -38,6 +41,16 @@ Options (run from Terminal): `./Start\ on\ Mac.command --textures 3` for the low
   Windows driver workarounds for it.
 - larp normally refuses a GPU without D3D12 *enhanced barriers*. On a Mac it goes on if the
   translation layer has the needed interfaces (`LARP_ENHANCED_BARRIERS=assume`).
+- **Game memory copied inside the process** (`LARP_WINE_IN_PLACE`, on by default): every
+  frame larp copies thousands of pieces of game memory to the GPU's copies and back (what
+  shaders wrote). It used to ask Windows to do each copy (`ReadProcessMemory`,
+  `NtWriteVirtualMemory`). In Wine 9.0 and older, which CrossOver 24, Apple's toolkit 2 and
+  Whisky are built on, each such read is a request to the wineserver, which on macOS
+  suspends every thread of the game around a `mach_vm_read` of it; each write is a
+  wineserver request in every Wine. larp now makes the copy itself, the way Wine 9.20 and
+  later do their own read (a plain copy that a fault stops), and falls back to the old way
+  for any copy that hits a page that is not there. Picture and behaviour are unchanged.
+  `LARP_WINE_IN_PLACE=0` turns it off; a log line once a minute counts the copies.
 - **30 fps cap by default** (`MAC_DEFAULTS` in `crates/larp-game/src/settings.rs`): the
   title's own console rate. The picture, effects and sound stay the title's own settings.
   `settings.ini` or F10 overrides it.
@@ -135,6 +148,7 @@ Logs are in `logs/` beside the launcher. Look for:
 | `host device: mesh shaders supported=false` | No mesh shaders: much of the world will not draw. |
 | illegal instruction, exit right away | Rosetta without AVX2: update macOS. |
 | `device removed`, freezes, swap full | Out of memory: `--textures 3`, quit every other app. |
+| `title memory copies in the process under Wine: ... given back to the kernel` | Copies that hit a missing page and went the old way. A few are normal; a crash or hang after this line: start with `LARP_WINE_IN_PLACE=0`. |
 
 With 8 GB of memory shared by macOS, the GPU and a game made for a console with 10 GB,
 running at all would be a win. Playable frame rates are not expected.

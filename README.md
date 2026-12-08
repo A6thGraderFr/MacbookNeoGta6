@@ -50,6 +50,7 @@ Full guide, log reading and troubleshooting: **[docs/macos.md](docs/macos.md)**.
 | Stored shader containers mapped from disk for the run, not copied into RAM | macOS can drop and re-read those pages; the start held that file twice and a copy of every container |
 | Startup check: can the GPU read game memory where it lies (`LARP_UMA_PROBE`) | On a Mac the GPU's copies of game memory are the same RAM twice; the answer says whether they can go |
 | Memory breakdown in the log once a minute on Mac | Says where the 8 GB went: copies, textures, budget |
+| **Game memory copied inside the process** under Wine, not through Windows calls (`LARP_WINE_IN_PLACE`) | Wine 9.0 and older (CrossOver 24, GPTK 2, Whisky) freeze the whole game for each of thousands of copies a frame on macOS; every Wine sends each write through the wineserver |
 | `mac/Start on Mac.command` + **Mac kit** workflow | One-click start; a Windows build without a Windows PC |
 
 ### Mac switches
@@ -64,6 +65,7 @@ Full guide, log reading and troubleshooting: **[docs/macos.md](docs/macos.md)**.
 | `LARP_SPIN_EASE` | on | `0` lets the game's `Sleep(0)` busy-waits spin as on a PC |
 | `LARP_WATCH_HOT` | `100` (ms) | `0` re-arms write tracking on every page at every asking, as on a PC |
 | `LARP_UMA_PROBE` | on | `0` skips the startup check of whether the GPU can read game memory in place |
+| `LARP_WINE_IN_PLACE` | on | `0` copies game memory through Windows calls again (`1` turns it on under any Wine) |
 
 Every other `LARP_*` switch is in [docs/environment-variables.md](docs/environment-variables.md)
 (written for the Windows builds; some rows describe upstream features).
