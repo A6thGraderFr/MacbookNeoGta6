@@ -1982,11 +1982,36 @@ fn create() -> windows::core::Result<Host> {
         let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
             .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
             .ok();
-        // AMD (VendorId 0x1002): the AMD-only translation workarounds (BVH builder
-        // atomic UAV fences, `larp_shader::emit::bvh_fences_enabled`); NVIDIA unaffected.
-        let ids = adapter.as_ref().and_then(|a| a.GetDesc1().ok()).map(|d| (d.VendorId, d.DeviceId));
-        let is_amd = ids.is_some_and(|(vendor, _)| vendor == 0x1002);
+        // AMD (VendorId 0x1002) under Windows: the AMD-only translation workarounds (BVH
+        // builder atomic UAV fences, `larp_shader::emit::bvh_fences_enabled`); NVIDIA
+        // unaffected. Not a Mac's GPU that acts as an AMD card (D3DMetal's compatibility
+        // mode): its driver is Apple's Metal, not `amdxc64` (`crate::platform`).
+        let desc = adapter.as_ref().and_then(|a| a.GetDesc1().ok());
+        let ids = desc.as_ref().map(|d| (d.VendorId, d.DeviceId));
+        let adapter_name = desc
+            .as_ref()
+            .map(|d| {
+                let end = d.Description.iter().position(|&c| c == 0).unwrap_or(d.Description.len());
+                String::from_utf16_lossy(&d.Description[..end]).trim().to_owned()
+            })
+            .unwrap_or_default();
+        let macos = crate::platform::on_macos();
+        let is_amd =
+            ids.is_some_and(|(vendor, _)| crate::platform::amd_windows_driver(vendor, &adapter_name, macos));
         larp_shader::emit::set_host_amd(is_amd);
+        if macos || ids.is_some_and(|(vendor, _)| crate::platform::apple_gpu(vendor, &adapter_name)) {
+            let wine = crate::platform::wine_host();
+            tracing::info!(
+                adapter = %adapter_name,
+                card = %ids.map(|(v, d)| format!("{v:04x}:{d:04x}")).unwrap_or_default(),
+                wine = wine.map_or("", |h| h.version.as_str()),
+                macos = wine.and_then(crate::platform::WineHost::macos_major).unwrap_or(0),
+                memory_uma = self::unified_memory(&device),
+                "host device: a Mac's GPU through a translation to Metal (D3DMetal or MoltenVK): the AMD \
+                 Windows driver's workarounds stay off whatever vendor the adapter reports; its memory is \
+                 the Mac's, shared with the CPU"
+            );
+        }
         // The RX 6000 workarounds (AMD RDNA 2 under Windows): by the card's generation, its PCI
         // device id (`crate::amdgen`), where the table knows it; else by what the driver lacks:
         // byte offset views (`D3D12_OPTIONS22.CreateByteOffsetViewsSupported`, see
@@ -2137,6 +2162,32 @@ unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
     let device = device.ok_or_else(|| last_err.clone().unwrap_or_else(windows::core::Error::empty))?;
     enhanced_barriers(&device).map_err(|e| last_err.unwrap_or(e))?;
     Ok(device)
+}
+
+/// Whether the host device's memory is the system's own
+/// (`D3D12_FEATURE_ARCHITECTURE1.UMA`): a GPU built into the processor, as
+/// every Mac's is, whose "card memory" is the RAM the title's own memory
+/// and every program on the computer use too. Asked when the device is
+/// made; [`unified`] reads the answer after.
+pub(crate) fn unified_memory(device: &ID3D12Device) -> bool {
+    let mut arch = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
+    // SAFETY: writes `arch` of the given size.
+    let uma = unsafe {
+        device.CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE1, (&raw mut arch).cast(), size_of_val(&arch) as u32)
+    }
+    .is_ok()
+        && arch.UMA.as_bool();
+    UNIFIED.store(uma, Ordering::Relaxed);
+    uma
+}
+
+/// [`unified_memory`]'s last answer.
+static UNIFIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the host device's memory is unified ([`unified_memory`]); false
+/// before the device is made.
+pub fn unified() -> bool {
+    UNIFIED.load(Ordering::Relaxed)
 }
 
 /// What the host device must have for the layer's barriers: D3D12 enhanced
@@ -12602,17 +12653,10 @@ unsafe extern "system" {
     ) -> i32;
 }
 
-/// Whether we run under Wine (ntdll exports `wine_get_version`).
+/// Whether we run under Wine (ntdll exports `wine_get_version`), on any
+/// host (`crate::platform`).
 pub(crate) fn on_wine() -> bool {
-    static WINE: OnceLock<bool> = OnceLock::new();
-    *WINE.get_or_init(|| {
-        use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
-        // SAFETY: plain lookups in ntdll, always loaded.
-        unsafe {
-            let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
-            !ntdll.is_null() && GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()).is_some()
-        }
-    })
+    crate::platform::on_wine()
 }
 
 /// Copies host memory into title memory after a submission (what shaders
@@ -13969,12 +14013,15 @@ impl Host {
             .map_or(0, |d| d.DedicatedVideoMemory as u64)
     }
 
-    /// Whether the host GPU adapter is an AMD GPU (`VendorId == 0x1002`).
+    /// Whether the host GPU adapter is an AMD GPU (`VendorId == 0x1002`) on
+    /// AMD's Windows driver: not a Mac's GPU that acts as one under D3DMetal
+    /// (`crate::platform::amd_windows_driver`).
     pub(crate) fn is_amd(&self) -> bool {
+        let macos = crate::platform::on_macos();
         self.adapter
             .as_ref()
             .and_then(|a| unsafe { a.GetDesc1() }.ok())
-            .is_some_and(|d| d.VendorId == 0x1002)
+            .is_some_and(|d| crate::platform::amd_windows_driver(d.VendorId, &self.adapter_name(), macos))
     }
 
     /// The host adapter's PCI vendor and device id, if the adapter can say.

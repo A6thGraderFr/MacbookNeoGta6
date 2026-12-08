@@ -1854,16 +1854,17 @@ fn amd_leave_out_list(value: Option<&str>, rx9000: bool) -> Vec<String> {
     list
 }
 
-/// [`amd_leave_out_list`] for this host: none on a card that is not AMD's.
+/// [`amd_leave_out_list`] for this host: none on a card that is not AMD's, or
+/// that is a Mac's GPU acting as one (`crate::host::Host::is_amd`).
 fn amd_leave_out() -> &'static [String] {
     static HASHES: OnceLock<Vec<String>> = OnceLock::new();
     HASHES.get_or_init(|| {
-        let ids = crate::host::host().and_then(|h| h.adapter_ids());
+        let ids = crate::host::host().filter(|h| h.is_amd()).and_then(|h| h.adapter_ids());
         match ids {
-            Some((0x1002, device)) => {
+            Some((_, device)) => {
                 amd_leave_out_list(std::env::var("LARP_AMD_LEAVE_OUT").ok().as_deref(), amd_rx9000(device))
             }
-            _ => Vec::new(),
+            None => Vec::new(),
         }
     })
 }

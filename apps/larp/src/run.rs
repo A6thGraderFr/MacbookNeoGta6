@@ -85,6 +85,18 @@ pub fn run(
         Console::SeriesS => larp_hle::console::Console::SeriesS,
     });
     println!("console        {}", larp_hle::console::current().name());
+    // Under Wine, what it runs on: on a Mac the GPU is reached through a
+    // translation to Metal and its memory is the Mac's (`larp_hle::platform`).
+    if let Some(wine) = larp_hle::platform::wine_host() {
+        let macos = wine.macos_major().map(|v| format!(" (macOS {v})")).unwrap_or_default();
+        println!(
+            "host           Wine {} on {} {}{macos}{}",
+            wine.version,
+            if wine.sysname.is_empty() { "an unnamed system" } else { wine.sysname.as_str() },
+            wine.release,
+            if larp_hle::platform::mac_defaults() { ", Mac defaults on (LARP_MAC_DEFAULTS=0 turns them off)" } else { "" },
+        );
+    }
     larp_hle::cardmem::ask(card_budget.map(|mb| mb << 20));
     let dlls = larp_loader::load_title_dlls(image.info(), title_dir, &images, &wanted)?;
     for (name, dll) in &dlls {
