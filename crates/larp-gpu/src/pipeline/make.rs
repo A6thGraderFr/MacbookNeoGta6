@@ -1171,8 +1171,9 @@ fn listed() {
     let spawned = std::thread::Builder::new().name("larp-pipelines-listed".into()).spawn(|| {
         let began = Instant::now();
         let list = super::created::list();
-        let bytes = super::created::container_bytes();
-        let mut stored = super::created::ListedShaders::new(&bytes);
+        // The stored containers, mapped for the run: the shaders made here
+        // keep slices of the mapping, not copies.
+        let mut stored = super::created::ListedShaders::stored();
         let with_variant = super::created::quads();
         let target_sets: HashSet<String> = list
             .iter()
@@ -1994,7 +1995,7 @@ mod tests {
         let shader = Arc::new(Shader {
             stage,
             hash: name.to_owned(),
-            container: Vec::new(),
+            container: std::borrow::Cow::Borrowed(&[]),
             translated: OnceLock::new(),
             quad: OnceLock::new(),
         });

@@ -23,7 +23,7 @@
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::{CStr, c_char, c_void};
 use std::os::windows::fs::FileExt;
@@ -985,7 +985,7 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
                 if !bounce {
                     return read_into(request, out).map(|()| size);
                 }
-                let mut data = vec![0; size];
+                let mut data = Scratch::take(Scratch::SOURCE, size);
                 read_into(request, &mut data)?;
                 out.copy_from_slice(&data);
                 Ok(size)
@@ -1055,15 +1055,110 @@ fn file_id(request: &Request) -> Option<&store::FileId> {
 
 /// A compressed request's source as the last stage takes it: read, and
 /// with zlib before BCPack (the console's order) inflated.
-fn unpacked_source(request: &Request, bc: u8) -> Result<Cow<'static, [u8]>, HRESULT> {
+fn unpacked_source(request: &Request, bc: u8) -> Result<Source, HRESULT> {
     let source = read_source(request).map_err(|hr| fail(request, hr, "reading the source"))?;
     if bc != 0 && request.options & ZLIB != 0 {
-        let mut packed = vec![0; request.intermediate_size as usize];
+        let mut packed = Scratch::take(Scratch::STAGE, request.intermediate_size as usize);
         let n = inflate(&source, &mut packed).map_err(|hr| fail(request, hr, "zlib"))?;
-        packed.truncate(n);
-        return Ok(Cow::Owned(packed));
+        packed.len = n;
+        return Ok(Source::Read(packed));
     }
     Ok(source)
+}
+
+/// A request's source as a stage reads it: the title's memory, or bytes
+/// read or inflated into a worker's buffer.
+enum Source {
+    Title(&'static [u8]),
+    Read(Scratch),
+}
+
+impl std::ops::Deref for Source {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Source::Title(bytes) => bytes,
+            Source::Read(scratch) => scratch,
+        }
+    }
+}
+
+/// The largest buffer a worker keeps from one request for the next
+/// ([`Scratch`]); a larger request's bytes are allocated for it alone.
+const SCRATCH_KEEP: usize = 4 << 20;
+
+thread_local! {
+    /// This worker's spare buffers ([`Scratch`]), by use: a source read from
+    /// a file (and a plain read's bytes on their way in), a zlib stage
+    /// before BCPack. Each holds that many initialized bytes.
+    static SPARE: RefCell<[Vec<u8>; 2]> = const { RefCell::new([Vec::new(), Vec::new()]) };
+}
+
+/// `len` bytes beside a request's destination, in a buffer of the worker's
+/// that the next request takes again ([`SPARE`]): a request allocated,
+/// zeroed and freed one of its own size before, and past half a MiB each is
+/// pages of its own under Wine, mapped, faulted in and unmapped every time
+/// under the process's one lock on its address space while the world
+/// streams. The bytes hold an earlier request's until written: every
+/// caller writes all it reads (a file read fills them or fails, an inflate
+/// says how many it wrote and [`Scratch::len`] is cut to them).
+struct Scratch {
+    buf: Vec<u8>,
+    len: usize,
+    slot: usize,
+}
+
+impl Scratch {
+    const SOURCE: usize = 0;
+    const STAGE: usize = 1;
+
+    fn take(slot: usize, len: usize) -> Self {
+        let buf = if len > SCRATCH_KEEP {
+            vec![0; len]
+        } else {
+            let spare = SPARE.with_borrow_mut(|spare| std::mem::take(&mut spare[slot]));
+            if spare.len() >= len {
+                spare
+            } else {
+                // Grown a power of two at a time: requests a little larger than
+                // the last do not grow it each time.
+                vec![0; len.next_power_of_two().min(SCRATCH_KEEP)]
+            }
+        };
+        Self { buf, len, slot }
+    }
+}
+
+impl std::ops::Deref for Scratch {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.buf[..self.len]
+    }
+}
+
+impl std::ops::DerefMut for Scratch {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        &mut self.buf[..self.len]
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let buf = std::mem::take(&mut self.buf);
+        if buf.len() > SCRATCH_KEEP {
+            return;
+        }
+        let slot = self.slot;
+        let _ = SPARE.try_with(|spare| {
+            if let Ok(mut spare) = spare.try_borrow_mut()
+                && spare[slot].len() < buf.len()
+            {
+                spare[slot] = buf;
+            }
+        });
+    }
 }
 
 /// The last stage into `out` (the destination's size): BCPack with
@@ -1154,17 +1249,17 @@ fn load_bcpack_tables() -> Result<Tables, String> {
 
 /// A compressed request's source: borrowed from memory, or read from the
 /// file.
-fn read_source(request: &Request) -> Result<Cow<'static, [u8]>, HRESULT> {
+fn read_source(request: &Request) -> Result<Source, HRESULT> {
     let _zone = larp_tracy::zone!("dstorage: read the source");
     let size = request.source_size as usize;
     if request.options & MEMORY_SOURCE != 0 {
         // SAFETY: the title's source holds `size` bytes until completion.
         let bytes = unsafe { std::slice::from_raw_parts(request.source.cast(), size) };
-        return Ok(Cow::Borrowed(bytes));
+        return Ok(Source::Title(bytes));
     }
-    let mut bytes = vec![0; size];
+    let mut bytes = Scratch::take(Scratch::SOURCE, size);
     read_into(request, &mut bytes)?;
-    Ok(Cow::Owned(bytes))
+    Ok(Source::Read(bytes))
 }
 
 /// Fills `out` (the source size) from the request's file or memory.
@@ -1382,5 +1477,44 @@ mod worker_tests {
         // A PC: one per logical processor, as before.
         assert_eq!(default_workers(6, false), 6);
         assert_eq!(default_workers(32, false), 32);
+    }
+}
+
+#[cfg(test)]
+mod scratch_tests {
+    use super::{SCRATCH_KEEP, Scratch};
+
+    #[test]
+    fn a_worker_reuses_its_buffer_and_keeps_none_past_the_cap() {
+        let first = {
+            let mut a = Scratch::take(Scratch::SOURCE, 3000);
+            assert_eq!(a.len(), 3000);
+            a.fill(7);
+            a.as_ptr()
+        };
+        // The same buffer again, for a smaller request and a larger one up to its
+        // power of two (4096).
+        let b = Scratch::take(Scratch::SOURCE, 100);
+        assert_eq!((b.as_ptr(), b.len()), (first, 100));
+        drop(b);
+        let c = Scratch::take(Scratch::SOURCE, 4096);
+        assert_eq!((c.as_ptr(), c.len()), (first, 4096));
+        // The other use has a buffer of its own while this one is taken.
+        let mut stage = Scratch::take(Scratch::STAGE, 64);
+        assert_ne!(stage.as_ptr(), first);
+        stage.len = 10;
+        assert_eq!(stage.len(), 10);
+        drop((c, stage));
+        // A request past the cap gets a buffer of its own, and the spare stays.
+        let big = Scratch::take(Scratch::SOURCE, SCRATCH_KEEP + 1);
+        assert_eq!(big.len(), SCRATCH_KEEP + 1);
+        drop(big);
+        assert_eq!(Scratch::take(Scratch::SOURCE, 10).as_ptr(), first);
+        // Grown past what it had: a larger spare replaces it.
+        let grown = Scratch::take(Scratch::SOURCE, 5000);
+        assert_eq!(grown.buf.len(), 8192);
+        let grown_at = grown.as_ptr();
+        drop(grown);
+        assert_eq!(Scratch::take(Scratch::SOURCE, 8000).as_ptr(), grown_at);
     }
 }

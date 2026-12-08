@@ -60,7 +60,10 @@ pub(crate) struct Shader {
     pub(crate) stage: &'static str,
     /// The first 8 bytes of its BLAKE3, as logged.
     pub(crate) hash: String,
-    container: Vec<u8>,
+    /// The title's bytes: a copy of its own, or for a container an earlier
+    /// run stored, a slice of the run's mapping of the store
+    /// (`created::ListedShaders::stored`).
+    container: std::borrow::Cow<'static, [u8]>,
     translated: OnceLock<Option<Translated>>,
     /// A pixel program's quad mask variant ([`Shader::quad_translated`]).
     quad: OnceLock<Option<Translated>>,
@@ -76,20 +79,17 @@ impl std::fmt::Debug for Shader {
 static SHADERS: Mutex<Option<HashMap<[u8; 32], Arc<Shader>>>> = Mutex::new(None);
 
 /// For the memory lines: containers kept and their bytes, translations
-/// kept and the bytes of their host code. None of them is ever let go.
-static KEPT: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+/// kept and the bytes of their host code, and of the containers' bytes
+/// those that are pages of the run's mapping of the stored containers. None
+/// of them is ever let go.
+static KEPT: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
 
-/// What the shader table keeps in memory: containers and their bytes,
-/// translations and their bytes.
-#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
-pub(crate) fn kept() -> [u64; 4] {
-    use std::sync::atomic::Ordering::Relaxed;
-    [
-        KEPT[0].load(Relaxed),
-        KEPT[1].load(Relaxed),
-        KEPT[2].load(Relaxed),
-        KEPT[3].load(Relaxed),
-    ]
+/// What the shader table keeps: containers and their bytes, translations
+/// and their bytes, and the containers' bytes that are pages of the stored
+/// file's mapping (the system lets those go and reads them again as it
+/// needs; the rest is the process's own memory).
+pub(crate) fn kept() -> [u64; 5] {
+    KEPT.each_ref().map(|k| k.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// The shared container for `bytes`.
@@ -99,17 +99,38 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
 
 /// `full` was computed from these bytes, not from a pipeline's short recorded name.
 fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<Shader> {
+    shader_kept(stage, full, || std::borrow::Cow::Owned(bytes.to_vec()))
+}
+
+/// As [`shader_hashed`], for a container in the run's mapping of the stored
+/// containers: a new shader keeps the slice, not a copy of it.
+fn shader_stored(stage: &'static str, bytes: &'static [u8], full: blake3::Hash) -> Arc<Shader> {
+    shader_kept(stage, full, || std::borrow::Cow::Borrowed(bytes))
+}
+
+/// The shared container with the hash `full`; `container` gives the bytes
+/// a new one keeps.
+fn shader_kept(
+    stage: &'static str,
+    full: blake3::Hash,
+    container: impl FnOnce() -> std::borrow::Cow<'static, [u8]>,
+) -> Arc<Shader> {
+    use std::sync::atomic::Ordering::Relaxed;
     let mut shaders = SHADERS.lock().unwrap_or_else(|e| e.into_inner());
     shaders
         .get_or_insert_with(HashMap::new)
         .entry(*full.as_bytes())
         .or_insert_with(|| {
-            KEPT[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            KEPT[1].fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            let container = container();
+            KEPT[0].fetch_add(1, Relaxed);
+            KEPT[1].fetch_add(container.len() as u64, Relaxed);
+            if let std::borrow::Cow::Borrowed(stored) = container {
+                KEPT[4].fetch_add(stored.len() as u64, Relaxed);
+            }
             Arc::new(Shader {
                 stage,
                 hash: full.to_hex()[..16].to_owned(),
-                container: bytes.to_vec(),
+                container,
                 translated: OnceLock::new(),
                 quad: OnceLock::new(),
             })
@@ -377,7 +398,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         stage: "pixel",
         // (not a program's hash: nothing is found by it)
         hash: format!("{}-quad-mask", first.hash),
-        container: Vec::new(),
+        container: std::borrow::Cow::Borrowed(&[]),
         translated,
         quad: OnceLock::new(),
     }))

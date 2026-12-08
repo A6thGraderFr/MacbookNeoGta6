@@ -186,11 +186,13 @@ pub(crate) extern "system" fn wait(
         wait = Duration::ZERO;
     }
     crate::framewaits::slept(wait.min(limit).as_micros() as u64);
+    // `nap`: to the microsecond under Wine on a Mac, where a plain sleep
+    // ends on the wine server's next whole millisecond.
     let hr = if wait > limit {
-        std::thread::sleep(limit);
+        crate::platform::nap(limit);
         TIMEOUT
     } else {
-        std::thread::sleep(wait);
+        crate::platform::nap(wait);
         last(kind).fetch_max(tick, Ordering::Relaxed);
         if even {
             // The begin kept on the even schedule when on time (the sleep's few hundred

@@ -416,7 +416,9 @@ fn run(ready: SyncSender<Result<String, String>>, shared: &Shared) {
         return;
     }
     loop {
-        std::thread::sleep(TICK);
+        // `nap`: under Wine a plain sleep is a wine server timer, four
+        // round trips to the server a tick.
+        larp_gpu::platform::nap(TICK);
         thread.tick();
     }
 }

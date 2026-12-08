@@ -247,10 +247,119 @@ thread_local! {
 
 /// The title called `Sleep(ms)` from `at` (the return address's offset in
 /// its image; 0: from below it), and `sleep` makes the call.
+///
+/// A `Sleep(0)` poll that has gone on for [`SPIN_GRACE`] naps
+/// [`SPIN_NAP`] a pass instead of yielding ([`spin_ease`]): the render
+/// thread's poll of its fence's memory at the end of a frame lasts as long
+/// as the card's work, and a yield with nothing else to run returns at
+/// once, so the poll holds a core for all that time (on a MacBook Neo one
+/// of two fast ones) and warms a Mac that has no fan. The value is seen at
+/// most a nap late, at the end of a wait that already took milliseconds.
 pub fn title_sleep(at: usize, ms: u32, sleep: impl FnOnce()) {
-    if !crate::cardzones::times() {
-        return sleep();
+    let spin = (ms == 0 && spin_ease()).then(|| spin_pass(SPIN.get(), at, Instant::now()));
+    let napping = spin.is_some_and(|(nap, _)| nap);
+    if napping {
+        first_nap(at);
     }
+    let call = move || if napping { crate::platform::nap(SPIN_NAP) } else { sleep() };
+    if crate::cardzones::times() {
+        timed_sleep(at, ms, call);
+    } else {
+        call();
+    }
+    if let Some((_, began)) = spin {
+        SPIN.set(Some(Spin { place: at, began, returned: Instant::now() }));
+    }
+}
+
+/// A `Sleep(0)` poll that has gone on this long naps between its passes
+/// ([`title_sleep`]).
+const SPIN_GRACE: Duration = Duration::from_millis(2);
+
+/// The nap of a pass of such a poll.
+const SPIN_NAP: Duration = Duration::from_micros(100);
+
+/// The most time from a pass's return to the next call from the same place
+/// for both to be passes of one poll: a poll tests a word and calls again,
+/// where a loop that works between its yields takes longer and is left as
+/// it is.
+const SPIN_GAP: Duration = Duration::from_micros(20);
+
+/// A thread's `Sleep(0)` poll: its place, when its first pass began, when
+/// its last pass returned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Spin {
+    place: usize,
+    began: Instant,
+    returned: Instant,
+}
+
+thread_local! {
+    /// This thread's last `Sleep(0)` poll ([`title_sleep`]).
+    static SPIN: Cell<Option<Spin>> = const { Cell::new(None) };
+}
+
+/// For a `Sleep(0)` from `place` at `now`, after the thread's last poll
+/// `last`: whether this pass naps (its poll has gone on for
+/// [`SPIN_GRACE`]), and when its poll began (`now` for a new one).
+fn spin_pass(last: Option<Spin>, place: usize, now: Instant) -> (bool, Instant) {
+    match last {
+        Some(s) if s.place == place && now.saturating_duration_since(s.returned) <= SPIN_GAP => {
+            (now.saturating_duration_since(s.began) >= SPIN_GRACE, s.began)
+        }
+        _ => (false, now),
+    }
+}
+
+/// Whether the title's long `Sleep(0)` polls nap ([`title_sleep`]):
+/// `LARP_SPIN_EASE`, on with the Mac defaults; `0` turns it off, `1` on.
+fn spin_ease() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = match std::env::var("LARP_SPIN_EASE").as_deref().map(str::trim) {
+            Ok("0") => false,
+            Ok("1") => true,
+            _ => crate::platform::mac_defaults(),
+        };
+        tracing::info!(
+            on,
+            "title waits: a Sleep(0) poll of the title's that goes on for {} ms naps {} µs a pass instead of \
+             spinning (LARP_SPIN_EASE)",
+            SPIN_GRACE.as_millis(),
+            SPIN_NAP.as_micros()
+        );
+        on
+    })
+}
+
+/// Says the first few places whose polls nap, once each.
+fn first_nap(at: usize) {
+    static SAID: [AtomicUsize; 8] = [const { AtomicUsize::new(0) }; 8];
+    let key = at + 1;
+    for said in &SAID {
+        match said.load(Relaxed) {
+            held if held == key => return,
+            0 => {}
+            _ => continue,
+        }
+        match said.compare_exchange(0, key, Relaxed, Relaxed) {
+            Ok(_) => {
+                tracing::info!(
+                    place = format_args!("+{at:#x}"),
+                    "title waits: a Sleep(0) poll went on for {} ms; it naps between its passes",
+                    SPIN_GRACE.as_millis()
+                );
+                return;
+            }
+            Err(held) if held == key => return,
+            Err(_) => {}
+        }
+    }
+}
+
+/// [`title_sleep`] with `LARP_CARD_TIMES`: `sleep` timed, and counted by its
+/// place.
+fn timed_sleep(at: usize, ms: u32, sleep: impl FnOnce()) {
     let key = at + 1;
     let sums = place(key);
     let began = Instant::now();
@@ -364,4 +473,54 @@ pub(crate) fn report(frames: f64) {
         slept_us as f64 / 1e3 / frames,
         if fences.is_empty() { "none signalled".to_owned() } else { fences.join("; ") },
     );
+}
+
+#[cfg(test)]
+mod spin_tests {
+    use super::*;
+
+    fn at(start: Instant, us: u64) -> Instant {
+        start + Duration::from_micros(us)
+    }
+
+    #[test]
+    fn a_first_pass_begins_a_poll_and_does_not_nap() {
+        let now = Instant::now();
+        assert_eq!(spin_pass(None, 7, now), (false, now));
+    }
+
+    #[test]
+    fn a_poll_naps_once_it_has_gone_on_for_the_grace() {
+        let start = Instant::now();
+        let grace = SPIN_GRACE.as_micros() as u64;
+        // Passes 5 µs apart from one place: one poll, napping from the grace on.
+        let mut last = None;
+        let mut first_nap = None;
+        let mut t = 0;
+        while t <= grace + 50 {
+            let (nap, began) = spin_pass(last, 7, at(start, t));
+            assert_eq!(began, start);
+            if nap && first_nap.is_none() {
+                first_nap = Some(t);
+            }
+            last = Some(Spin { place: 7, began, returned: at(start, t + 1) });
+            t += 5;
+        }
+        let first = first_nap.expect("the poll naps");
+        assert!(first >= grace && first < grace + 5, "first nap at {first} µs");
+    }
+
+    #[test]
+    fn a_pause_longer_than_the_gap_or_another_place_begins_a_new_poll() {
+        let start = Instant::now();
+        let long = Spin { place: 7, began: start, returned: at(start, 5_000) };
+        // Long past the grace, but the next call comes after the gap: a new poll.
+        let later = at(start, 5_000 + SPIN_GAP.as_micros() as u64 + 1);
+        assert_eq!(spin_pass(Some(long), 7, later), (false, later));
+        // Right after, from another place: a new poll.
+        let soon = at(start, 5_001);
+        assert_eq!(spin_pass(Some(long), 8, soon), (false, soon));
+        // Right after, from the same place: the long poll naps.
+        assert_eq!(spin_pass(Some(long), 7, soon), (true, start));
+    }
 }

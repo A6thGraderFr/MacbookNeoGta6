@@ -71,6 +71,46 @@ pub fn mac_defaults() -> bool {
     })
 }
 
+/// Sleeps for `wait`, to the microsecond where the host allows it.
+///
+/// Under Wine with the Mac defaults this is `NtDelayExecution`, which Wine
+/// serves inside the process with `select`: microseconds, and no call to the
+/// wine server. `std::thread::sleep` is a waitable timer on Windows, which
+/// under Wine is created, set and waited for through the wine server, whose
+/// timers fire on whole milliseconds: a 100 µs sleep took a millisecond or
+/// more, and every frame wait could end up to one late. Elsewhere, and for
+/// a zero wait off the Mac (a yield), it is `std::thread::sleep`.
+pub fn nap(wait: std::time::Duration) {
+    #[cfg(windows)]
+    if precise_naps() {
+        if !wait.is_zero() {
+            // Relative intervals are negative, in 100 ns units.
+            let ticks = -i64::try_from(wait.as_nanos().div_ceil(100)).unwrap_or(i64::MAX);
+            // SAFETY: a non-alertable delay with an interval that lives
+            // through the call.
+            unsafe { NtDelayExecution(0, &ticks) };
+        }
+        return;
+    }
+    std::thread::sleep(wait);
+}
+
+/// Whether [`nap`] goes by `NtDelayExecution`: under Wine, with the Mac
+/// defaults.
+#[cfg(windows)]
+fn precise_naps() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| on_wine() && mac_defaults())
+}
+
+#[cfg(windows)]
+#[link(name = "ntdll", kind = "raw-dylib")]
+unsafe extern "system" {
+    /// `(alertable, interval)`: a negative interval is relative, in 100 ns
+    /// units. Wine's is `select` for a non-alertable delay.
+    fn NtDelayExecution(alertable: u8, interval: *const i64) -> i32;
+}
+
 #[cfg(not(windows))]
 fn ask_wine() -> Option<WineHost> {
     None

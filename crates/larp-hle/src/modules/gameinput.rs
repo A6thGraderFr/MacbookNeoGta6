@@ -626,14 +626,15 @@ impl Hub {
             larp_tracy::thread_name("gameinput: poll");
             super::placement::title_thread();
             loop {
-                std::thread::sleep(POLL);
+                // (`nap`: no wine server timer under Wine.)
+                larp_gpu::platform::nap(POLL);
                 hub.poll();
             }
         });
         std::thread::spawn(move || {
             larp_tracy::thread_name("gameinput: rumble");
             loop {
-                std::thread::sleep(POLL);
+                larp_gpu::platform::nap(POLL);
                 hub.rumble();
             }
         });

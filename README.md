@@ -39,9 +39,13 @@ Full guide, log reading and troubleshooting: **[docs/macos.md](docs/macos.md)**.
 | 30 fps cap by default on Mac (picture and effects untouched) | The console's own rate; steadier on a fanless Mac |
 | **Hot pages**: memory rewritten every frame is not re-armed for write tracking | Each re-arm costs a fault per 4 KiB page under Wine + Rosetta |
 | Even frame pacing on by default on Mac | No 45/21 ms judder when a frame just misses |
+| Short waits sleep inside the process under Wine (frame pacing, GPU value watch, controller polls) | A plain sleep under Wine is a wine server timer: a millisecond or more, with server round trips |
+| The game's long `Sleep(0)` busy-waits rest 0.1 ms a pass after 2 ms (`LARP_SPIN_EASE`) | The render thread held one of the two fast cores for every wait on the GPU |
 | Asset streaming workers below the title's priority, cores − 2 | Streaming does not steal the frame threads' CPU |
+| Streaming workers reuse their read and inflate buffers | No allocate, zero and free (map and unmap under Wine) per request while the world streams |
 | Decoded-texture store: 24 GB cap, 64 MB write queue on Mac | 256 GB / 256 MB defaults do not fit a MacBook Neo |
 | Pipeline cache folder keyed by Wine + macOS, not vkd3d-proton's blob header | D3DMetal's blobs have no such header; compiled shaders are reused between runs |
+| Stored shader containers mapped from disk for the run, not copied into RAM | macOS can drop and re-read those pages; the start held that file twice and a copy of every container |
 | Startup check: can the GPU read game memory where it lies (`LARP_UMA_PROBE`) | On a Mac the GPU's copies of game memory are the same RAM twice; the answer says whether they can go |
 | Memory breakdown in the log once a minute on Mac | Says where the 8 GB went: copies, textures, budget |
 | `mac/Start on Mac.command` + **Mac kit** workflow | One-click start; a Windows build without a Windows PC |
@@ -55,6 +59,7 @@ Full guide, log reading and troubleshooting: **[docs/macos.md](docs/macos.md)**.
 | `LARP_TEXTURE_DETAIL` | `2` | `0` full … `3` lowest (launcher: `--textures N`) |
 | `LARP_KEEP_DRAWN` | off | `1` keeps drawn pipelines in RAM again |
 | `LARP_EVEN_PACING` | on | `0` lets a frame start early to catch up after a late one |
+| `LARP_SPIN_EASE` | on | `0` lets the game's `Sleep(0)` busy-waits spin as on a PC |
 | `LARP_WATCH_HOT` | `100` (ms) | `0` re-arms write tracking on every page at every asking, as on a PC |
 | `LARP_UMA_PROBE` | on | `0` skips the startup check of whether the GPU can read game memory in place |
 

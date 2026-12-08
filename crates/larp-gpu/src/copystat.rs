@@ -701,10 +701,11 @@ fn log_memory() {
     }
     let kept = crate::pipeline::kept();
     tracing::debug!(
-        "memory kept beside the lines below: {} shader containers {:.0} MB, {} translations \
-         {:.0} MB",
+        "memory kept beside the lines below: {} shader containers {:.0} MB ({:.0} MB of them pages \
+         of the stored file's mapping), {} translations {:.0} MB",
         kept[0],
         mb(kept[1]),
+        mb(kept[4]),
         kept[2],
         mb(kept[3]),
     );

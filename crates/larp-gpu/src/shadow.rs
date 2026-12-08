@@ -1701,8 +1701,17 @@ pub(crate) fn memory_line() {
     );
     let [shapes, shapes_most, entries, room, free, ownerless, cap, entry_bytes] = crate::descriptor::views_counts();
     tracing::info!(
-        "  placed views' shapes {shapes} of {shapes_most}; views table {entries} entries ({} MB of room for {room},          {free} free for reuse), {ownerless} of them views without a resource (at most {cap}, LARP_OWNERLESS_VIEWS)",
+        "  placed views' shapes {shapes} of {shapes_most}; views table {entries} entries ({} MB of room for {room}, \
+         {free} free for reuse), {ownerless} of them views without a resource (at most {cap}, LARP_OWNERLESS_VIEWS)",
         (room * entry_bytes) >> 20,
+    );
+    let [containers, container_bytes, translations, translation_bytes, stored] = crate::pipeline::kept();
+    tracing::info!(
+        "  shaders kept for the run: {containers} containers {} MB ({} MB of them pages of the stored file, which the \
+         system can let go), {translations} translations {} MB",
+        container_bytes >> 20,
+        stored >> 20,
+        translation_bytes >> 20,
     );
 }
 

@@ -1,6 +1,6 @@
 # Handoff: Mac port state (December 2026)
 
-Branch: `claude/intelligent-goodall-9g1pou`. Nothing here has run on a Mac yet.
+Branch: `claude/adoring-pasteur-wiqe0c` (also pushed to `main`). Nothing here has run on a Mac yet.
 
 ## Done
 - `crates/larp-gpu/src/platform.rs`: Wine / macOS detection (`wine_get_host_version`),
@@ -45,6 +45,31 @@ Branch: `claude/intelligent-goodall-9g1pou`. Nothing here has run on a Mac yet.
   line) is written at info level once a minute, so a plain log says where the memory went.
 - `docs/macos.md` "Why it needs so much memory".
 
+## Done (efficiency pass: less memory, steadier frames, nothing lowered)
+- `larp-gpu/platform.rs` `nap`: under Wine with the Mac defaults a short wait is
+  `NtDelayExecution(FALSE, ..)` (Wine: `select()` in the process, microseconds) instead of
+  `std::thread::sleep` (a high-resolution waitable timer: wine server, whole ms). Used by frame
+  pacing (`frame.rs` `wait`), the queue value watcher (`queue.rs`, 100 µs), the GameInput poll
+  and rumble threads and the SDL input loop.
+- `larp-gpu/framewaits.rs` `title_sleep`: a `Sleep(0)` loop from one place (next call within
+  20 µs of the last return) that has gone on for 2 ms naps 100 µs a pass (`LARP_SPIN_EASE`,
+  default `mac_defaults()`); the render thread's fence-memory spin held a fast core for the
+  GPU's whole frame. Tests `spin_tests` (`spin_pass`). The `LARP_CARD_TIMES` timing moved to
+  `timed_sleep`, unchanged.
+- `larp-gpu/pipeline/created.rs` `stored_containers`: `created-shaders.bin` mapped read-only for
+  the run (`map_read_only`); `ListedShaders::stored` makes listed shaders keep slices of it
+  (`Shader::container` is a `Cow<'static, [u8]>`, `shader_stored`), and the first save scans the
+  mapping instead of reading the file again. A file ending in a torn record is read into memory
+  instead (a save must cut that record off, and a file with a mapping open cannot be made
+  shorter). `Noted::fresh_shaders` holds `Arc<Shader>`, not a copy of each container, and
+  `append` writes through a 1 MiB buffer instead of gathering every body first. Test
+  `appended_records_read_back_and_a_torn_one_is_written_over`.
+- `shadow.rs` `memory_line`: a `shaders kept for the run` line (containers, of them mapped bytes,
+  translations; `pipeline::kept`).
+- `larp-hle/modules/dstorage.rs` `Scratch`: per-worker reused buffers (source read and plain-read
+  bounce; zlib stage before BCPack), up to 4 MiB each (`SCRATCH_KEEP`), larger requests get
+  their own. Test `scratch_tests`.
+
 ## Where the memory goes (from the code; Mac figures still to be read)
 - The title plans for Series S's 7,776 MiB (`console.rs`); its physical pages are pagefile
   sections, which Wine on macOS backs with an unlinked temp file (sparse; dirty pages page out
@@ -53,8 +78,9 @@ Branch: `claude/intelligent-goodall-9g1pou`. Nothing here has run on a Mac yet.
   and a "before" twin (3x), 4 MiB windows outside buffers (3.3 GB in one PC run, about half ever
   asked for), CPU snapshots of declared write ranges (pool keeps up to 512 MB), textures loaded
   whole (title memory and host texture; streamed mips go straight to the host texture).
-- Shader containers and translations are kept for the run (`pipeline.rs` `KEPT`; logged at
-  debug with the memory line in diagnostics builds).
+- Shader containers and translations are kept for the run (`pipeline.rs` `KEPT`; at info in
+  the once-a-minute memory line). Containers stored by earlier runs are now pages of the
+  mapped `created-shaders.bin`; translations are still the process's own memory.
 - Not changed: the window grid (a 256 KiB grid tripled copying per frame), the snapshot pool
   size and card copies (both trade RAM for CPU time; the memory line shows which is larger).
 
@@ -64,10 +90,19 @@ Branch: `claude/intelligent-goodall-9g1pou`. Nothing here has run on a Mac yet.
   (missing walls), so not turned off.
 - `LARP_GUARD_HOT`, `LARP_WINE_NO_SPARSE`, `LARP_LOOP_EXIT`, `LARP_JOIN_EDGES` are documented in
   `docs/environment-variables.md` but do not exist in this fork's code.
+- Deflating kept shader containers and translations in memory: dropped. zlib-rs on LLVM bitcode
+  (the DXIL format) measured 1.36x at level 1 and 1.5x at level 6; macOS compresses cold
+  anonymous pages itself; and every pipeline's blob name hashes its DXIL, so each start would
+  inflate every translation. Mapping the stored containers (above) frees more for less.
+- Texture detiling (`larp-formats` `Layout::walk`): already copies precomputed runs per row, as
+  fixed-size chunks where the runs allow; a GPU kernel for it would be a project of its own.
 
 ## Verified
-- `cargo check --target x86_64-pc-windows-msvc --workspace --all-targets` passes (no new warnings).
-- `platform.rs` tests pass (run on Linux by including the file in a scratch crate).
+- `cargo check --target x86_64-pc-windows-msvc --workspace --all-targets` passes (no new warnings;
+  the app's build script needs `dxc`, given a stub here), also `-p larp-gpu --features
+  diagnostics --tests`; `cargo clippy` adds nothing in the changed code.
+- `platform.rs` tests pass (run on Linux by including the file in a scratch crate); so do the
+  efficiency pass's `spin_tests`, the append test and `scratch_tests` (same way).
 - Launcher: `bash -n` only. The Mac kit workflow has not completed a run yet (Actions were
   turned off after the first start).
 

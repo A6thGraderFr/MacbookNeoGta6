@@ -168,7 +168,11 @@ struct Noted {
     keys: HashSet<String>,
     fresh: Vec<(String, Vec<u8>)>,
     shaders: HashSet<String>,
-    fresh_shaders: Vec<(String, Vec<u8>)>,
+    /// The shaders themselves, not copies of their containers: a run puts
+    /// aside every shader its creations name (most of them stored by an
+    /// earlier run, and dropped at the first save), some 60,000 creations
+    /// in its first seconds.
+    fresh_shaders: Vec<(String, Arc<Shader>)>,
     quads: HashSet<String>,
     fresh_quads: Vec<String>,
     drawn: HashSet<String>,
@@ -193,7 +197,7 @@ pub(crate) fn note(key: &str, record: &Record, shaders: &[Arc<Shader>]) {
         noted.fresh.push((key.to_owned(), record.body()));
         for s in shaders {
             if noted.shaders.insert(s.hash.clone()) {
-                noted.fresh_shaders.push((s.hash.clone(), s.container.clone()));
+                noted.fresh_shaders.push((s.hash.clone(), Arc::clone(s)));
             }
         }
     }
@@ -268,21 +272,32 @@ static DISK: Mutex<Option<Disk>> = Mutex::new(None);
 
 /// Writes `bodies`, each behind its length, at `whole` of the file at
 /// `path` (behind `tag` in a new file); the file's length then.
-fn append(path: &Path, whole: u64, tag: &[u8; 8], bodies: &[(String, Vec<u8>)]) -> std::io::Result<u64> {
-    let mut out = Vec::new();
-    if whole == 0 {
-        out.extend_from_slice(tag);
-    }
-    for (_, body) in bodies {
-        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
-        out.extend_from_slice(body);
-    }
+fn append<'b>(
+    path: &Path,
+    whole: u64,
+    tag: &[u8; 8],
+    bodies: impl IntoIterator<Item = &'b [u8]>,
+) -> std::io::Result<u64> {
     let mut file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
     file.set_len(whole)?;
     file.seek(SeekFrom::End(0))?;
-    file.write_all(&out)?;
+    // Written through a buffer, not gathered first: a first run's first
+    // save writes every container the title created.
+    let mut out = std::io::BufWriter::with_capacity(1 << 20, &mut file);
+    let mut written = 0;
+    if whole == 0 {
+        out.write_all(tag)?;
+        written += tag.len() as u64;
+    }
+    for body in bodies {
+        out.write_all(&(body.len() as u32).to_le_bytes())?;
+        out.write_all(body)?;
+        written += 4 + body.len() as u64;
+    }
+    out.flush()?;
+    drop(out);
     file.sync_data()?;
-    Ok(whole + out.len() as u64)
+    Ok(whole + written)
 }
 
 /// Appends what was put aside and the files lack: the containers first,
@@ -316,7 +331,8 @@ pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
     let disk = disk.get_or_insert_with(|| {
         let (records, whole) = parse(&std::fs::read(dir.join(FILE)).unwrap_or_default());
         let mut shaders = HashSet::new();
-        let shaders_whole = visit_shaders(&std::fs::read(dir.join(SHADERS_FILE)).unwrap_or_default(), |hash, _| {
+        // The file as the run found it: no save has appended to it yet.
+        let shaders_whole = visit_shaders(stored_containers(), |hash, _| {
             shaders.insert(hash.to_hex()[..16].to_owned());
         });
         Disk {
@@ -347,7 +363,8 @@ pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
             }
         };
     if !new_shaders.is_empty() {
-        match append(&dir.join(SHADERS_FILE), disk.shaders_whole, SHADERS_TAG, &new_shaders) {
+        let containers = new_shaders.iter().map(|(_, s)| &s.container[..]);
+        match append(&dir.join(SHADERS_FILE), disk.shaders_whole, SHADERS_TAG, containers) {
             Ok(whole) => {
                 disk.shaders_whole = whole;
                 disk.shaders.extend(new_shaders.into_iter().map(|(hash, _)| hash));
@@ -359,7 +376,7 @@ pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
         }
     }
     if !new.is_empty() {
-        match append(&dir.join(FILE), disk.whole, TAG, &new) {
+        match append(&dir.join(FILE), disk.whole, TAG, new.iter().map(|(_, body)| &body[..])) {
             Ok(whole) => disk.whole = whole,
             Err(e) => {
                 put_back(Vec::new(), new, new_quads, new_drawn, new_dispatched);
@@ -446,6 +463,12 @@ pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
 
 /// Visit only complete records, hashing each container once from its actual bytes.
 fn visit_shaders<'a>(bytes: &'a [u8], mut visit: impl FnMut(blake3::Hash, &'a [u8])) -> u64 {
+    walk_shaders(bytes, |container| visit(blake3::hash(container), container))
+}
+
+/// The containers of the complete records, and the bytes from the file's
+/// start to the end of the last of them (0 for a file of another tag).
+fn walk_shaders<'a>(bytes: &'a [u8], mut visit: impl FnMut(&'a [u8])) -> u64 {
     if !bytes.starts_with(SHADERS_TAG) {
         return 0;
     }
@@ -453,31 +476,123 @@ fn visit_shaders<'a>(bytes: &'a [u8], mut visit: impl FnMut(blake3::Hash, &'a [u
     let mut whole = SHADERS_TAG.len();
     while let Some(container) = at.u32().and_then(|len| at.bytes(len as usize)) {
         whole += 4 + container.len();
-        visit(blake3::hash(container), container);
+        visit(container);
     }
     whole as u64
 }
 
-pub(crate) fn container_bytes() -> Vec<u8> {
-    super::blobs::dir().and_then(|dir| std::fs::read(dir.join(SHADERS_FILE)).ok()).unwrap_or_default()
+/// [`SHADERS_FILE`] as the run found it, kept for the run: every container
+/// of an earlier run's creations. Mapped read-only, so that the listed
+/// shaders' containers ([`ListedShaders::stored`]) and the first save's
+/// reading of the file ([`save`]) are pages of the file, which the system
+/// lets go under pressure and reads again when one is touched, not copies
+/// in the process's memory, which it can only compress or swap (it held the
+/// file twice while the listed pipelines were queued, a copy of each
+/// container for the run, and the file again at the first save). Read into
+/// memory instead where the mapping fails, or where a record a kill cut
+/// short ends the file: a save cuts that record off, and a file with a
+/// mapping open cannot be made shorter.
+fn stored_containers() -> &'static [u8] {
+    static STORED: OnceLock<&'static [u8]> = OnceLock::new();
+    STORED.get_or_init(|| {
+        let Some(path) = super::blobs::dir().map(|dir| dir.join(SHADERS_FILE)) else {
+            return &[];
+        };
+        let Ok(file) = std::fs::File::open(&path) else {
+            return &[];
+        };
+        let len = file.metadata().map_or(0, |m| m.len());
+        if let Some(mapped) = map_read_only(&file, len) {
+            if walk_shaders(mapped, |_| {}) == len {
+                tracing::info!(
+                    mb = len >> 20,
+                    "pipelines: the stored shader containers are mapped for the run, not copied"
+                );
+                return mapped;
+            }
+            unmap(mapped);
+        }
+        let mut read = std::fs::read(&path).unwrap_or_default();
+        read.truncate(walk_shaders(&read, |_| {}) as usize);
+        if read.is_empty() {
+            return &[];
+        }
+        tracing::info!(
+            mb = read.len() >> 20,
+            "pipelines: the stored shader containers are read into memory for the run"
+        );
+        Box::leak(read.into_boxed_slice())
+    })
+}
+
+/// `len` bytes of `file` from its start, mapped read-only until the process
+/// ends; none for an empty file or where the system refuses.
+fn map_read_only(file: &std::fs::File, len: u64) -> Option<&'static [u8]> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READONLY};
+    let len = usize::try_from(len).ok().filter(|&len| len > 0)?;
+    // SAFETY: a file of ours opened for reading; a section of its whole
+    // length.
+    let section =
+        unsafe { CreateFileMappingW(file.as_raw_handle(), std::ptr::null(), PAGE_READONLY, 0, 0, std::ptr::null()) };
+    if section.is_null() {
+        return None;
+    }
+    // SAFETY: a live section; the view keeps it, and the file, after their
+    // handles are closed.
+    let view = unsafe { MapViewOfFile(section, FILE_MAP_READ, 0, 0, len) };
+    // SAFETY: our handle.
+    unsafe { CloseHandle(section) };
+    // SAFETY: `len` readable bytes, mapped until [`unmap`] (never, for the
+    // slice [`stored_containers`] keeps).
+    (!view.Value.is_null()).then(|| unsafe { std::slice::from_raw_parts(view.Value.cast::<u8>().cast_const(), len) })
+}
+
+/// Unmaps a view of [`map_read_only`] that nothing holds.
+fn unmap(view: &'static [u8]) {
+    use windows_sys::Win32::System::Memory::{MEMORY_MAPPED_VIEW_ADDRESS, UnmapViewOfFile};
+    // SAFETY: a view of ours, held by no one.
+    unsafe { UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: view.as_ptr().cast_mut().cast() }) };
 }
 
 /// The listed thread owns this index. Many recipes name the same shader: a
 /// repeat should neither hash its bytes again nor contend with live creations.
-pub(crate) struct ListedShaders<'a>(HashMap<String, (blake3::Hash, &'a [u8], Option<Arc<Shader>>)>);
+/// The second field makes a listed container's shader: from a copy of its
+/// bytes, or for the run's mapping a slice of it ([`ListedShaders::stored`]).
+pub(crate) struct ListedShaders<'a>(
+    HashMap<String, (blake3::Hash, &'a [u8], Option<Arc<Shader>>)>,
+    fn(&'static str, &'a [u8], blake3::Hash) -> Arc<Shader>,
+);
 
 impl<'a> ListedShaders<'a> {
+    /// Over `bytes` (the store's file as read whole); the shaders it makes
+    /// keep copies of its containers.
+    #[cfg(test)]
     pub(crate) fn new(bytes: &'a [u8]) -> Self {
+        Self::of(bytes, super::shader_hashed)
+    }
+
+    fn of(bytes: &'a [u8], make: fn(&'static str, &'a [u8], blake3::Hash) -> Arc<Shader>) -> Self {
         let mut entries = HashMap::new();
         visit_shaders(bytes, |full, container| {
             entries.insert(full.to_hex()[..16].to_owned(), (full, container, None));
         });
-        Self(entries)
+        Self(entries, make)
     }
 
     pub(crate) fn resolve(&mut self, stage: &'static str, short: &str) -> Option<Arc<Shader>> {
+        let make = self.1;
         let (full, bytes, held) = self.0.get_mut(short)?;
-        Some(held.get_or_insert_with(|| super::shader_hashed(stage, bytes, *full)).clone())
+        Some(held.get_or_insert_with(|| make(stage, bytes, *full)).clone())
+    }
+}
+
+impl ListedShaders<'static> {
+    /// Over the stored containers as the run found them
+    /// ([`stored_containers`]); the shaders it makes keep slices of them.
+    pub(crate) fn stored() -> Self {
+        Self::of(stored_containers(), super::shader_stored)
     }
 }
 
@@ -792,6 +907,39 @@ mod tests {
         let mut stored = ListedShaders::new(&file);
         assert!(stored.resolve("pixel", "not in the file").is_none());
         for _ in 0..2 { assert!(Arc::ptr_eq(&live, &stored.resolve("pixel", &live.hash).unwrap())); }
+    }
+
+    #[test]
+    fn appended_records_read_back_and_a_torn_one_is_written_over() {
+        let dir = std::env::temp_dir().join(format!("larp-created-append-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(SHADERS_FILE);
+        let _ = std::fs::remove_file(&path);
+        let first: [&[u8]; 3] = [b"one", b"", b"three"];
+        let whole = append(&path, 0, SHADERS_TAG, first).unwrap();
+        assert_eq!(whole, 8 + 4 + 3 + 4 + 4 + 5);
+        // A kill during a write leaves a torn record behind the whole ones.
+        let mut torn = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        torn.write_all(&9u32.to_le_bytes()).unwrap();
+        torn.write_all(b"torn").unwrap();
+        drop(torn);
+        assert_eq!(walk_shaders(&std::fs::read(&path).unwrap(), |_| {}), whole);
+        let more = [b"four".to_vec(), vec![7u8; 3 << 20]];
+        let whole = append(&path, whole, SHADERS_TAG, more.iter().map(|b| &b[..])).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(bytes.len() as u64, whole);
+        // The tag, then each container behind its length.
+        let mut expected = SHADERS_TAG.to_vec();
+        for body in [&b"one"[..], b"", b"three", b"four", &more[1]] {
+            expected.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            expected.extend_from_slice(body);
+        }
+        assert_eq!(bytes, expected);
+        let mut seen = 0;
+        assert_eq!(walk_shaders(&bytes, |_| seen += 1), whole);
+        assert_eq!(seen, 5);
+        assert_eq!(walk_shaders(b"another tag", |_| {}), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Every listed pixel program with a kill whose killed lanes go on with their quad, in

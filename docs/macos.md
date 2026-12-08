@@ -54,13 +54,33 @@ Options (run from Terminal): `./Start\ on\ Mac.command --textures 3` for the low
 - **Decoded-texture store sized for a Mac**: at most 24 GB on disk (was 256 GB, more than a
   MacBook Neo's whole disk, which macOS's swap needs room on), and 64 MB of decoded bytes queued
   in memory for its writer (was 256 MB). `LARP_DSTORAGE_CACHE_GB` still sets the cap.
+- **Streaming buffers reused**: each DirectStorage worker keeps its read and inflate buffers (up
+  to 4 MB each) for the next request. It used to allocate, zero and free them for every
+  request; under Wine one past half a MB is memory mapped and unmapped each time, under the
+  process's one lock on its address space.
 - **Even frame pacing** on by default: a frame starts one interval (33.3 ms) after the last,
   never early to catch up after a slow one, so a near-miss does not show as 45 ms / 21 ms
   judder. `LARP_EVEN_PACING=0` turns it off.
+- **Waits to the microsecond**: the layer's short waits (frame pacing, the watch of a GPU
+  memory value a queue waits for, the controller polls) sleep inside the process
+  (`NtDelayExecution`). A plain sleep under Wine is a wine server timer: whole milliseconds and
+  server round trips each time, so a frame started up to a millisecond after its interval ended.
+- **Busy-waits that rest** (`LARP_SPIN_EASE`, on by default): the game's render thread waits for
+  the GPU by calling `Sleep(0)` in a loop, which under Wine returns at once, so it held one of
+  the two fast cores for the whole wait and warmed a Mac that has no fan. Once such a loop has
+  gone on for 2 ms it sleeps 0.1 ms a pass: the game sees the GPU finish at most 0.1 ms later,
+  and the core runs the other threads meanwhile. The log names the first places it happens
+  (`title waits: a Sleep(0) poll went on for 2 ms; it naps between its passes`).
+  `LARP_SPIN_EASE=0` turns it off.
 - **Pipeline cache keyed for D3DMetal**: compiled pipelines are kept in
   `cache/pipelines/blobs-mac-<hash>` (Wine's version and the macOS release), not in a folder
   named from vkd3d-proton's blob header, which D3DMetal's blobs do not have. A CrossOver or
   macOS update starts a new folder (one long compile once).
+- **Shader containers from disk**: the containers of every shader earlier runs saw
+  (`created-shaders.bin` beside the pipeline blobs) are mapped from that file for the run, not
+  copied into memory. macOS can drop those pages and read them again when it is short of RAM,
+  where copies could only be compressed or swapped. The start no longer holds the file twice,
+  and the list of new shaders waiting to be saved holds the shaders, not another copy of each.
 - Lower memory use: Series S mode, a small streaming budget, the layer's GPU budget at 3/5 of
   what the system offers, no frame generation.
 - Kept pipelines off (`LARP_KEEP_DRAWN`, `1` turns it back on): less RAM, a short hitch at
@@ -102,6 +122,8 @@ Once a minute the log also says where the layer's memory is:
   the windows and the snapshot buffers.
 - `the layer's memory on the host device, MB: ...`: the GPU side by purpose (streamed textures,
   the game's textures, copies, ray tracing, ...), what the system counts, and the budget line.
+- `shaders kept for the run: ... containers ... MB (... MB of them pages of the stored file,
+  which the system can let go), ... translations ... MB`: what the shader table holds.
 
 ## Reading what happened
 
