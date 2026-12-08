@@ -8,6 +8,8 @@ Wine + Apple's D3DMetal on macOS, with settings cut down for a small Mac.
 > ⚠️ **Status: untested on real hardware.** It compiles and the launcher is written, but
 > nobody has run it on a Mac yet. Expect crashes. Playable frame rates are not expected:
 > the game was made for a console with 10 GB of memory and a GPU about twice as fast.
+>
+> Where things stand, what was verified and what to try first: **[HANDOFF.md](HANDOFF.md)**.
 
 **This repository contains no game files, code or assets.** You supply your own. Not
 affiliated with or endorsed by any game developer or publisher.
