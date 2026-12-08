@@ -158,12 +158,20 @@ fn look() -> (Option<Figures>, u64) {
     if l.at.is_some_and(|at| l.frame == frame && at.elapsed() < HELD) {
         return (l.figures, l.heaps);
     }
-    let asked = ASKED.load(Relaxed);
-    l.figures = crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, ..]| Figures {
+    let mut asked = ASKED.load(Relaxed);
+    // Unified memory with the Mac defaults and no budget asked: the "card's"
+    // memory is the RAM the title and macOS use too, so the layer goes by
+    // three fifths of what the system offers.
+    let unified_share = asked == 0 && crate::host::unified() && crate::platform::mac_defaults();
+    l.figures = crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, ..]| {
+        if unified_share {
+            asked = system / 5 * 3;
+        }
+        Figures {
         budget: if asked == 0 { system } else { system.min(asked) },
         system,
         used,
-    });
+    }});
     l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
     PLACED_SINCE.store(0, Relaxed);
     (l.frame, l.at) = (frame, Some(Instant::now()));
@@ -201,8 +209,8 @@ pub fn ask_texture_drop(levels: u32) {
 }
 
 /// The most levels [`ask_texture_drop`] takes: the bands are four, and the
-/// coarsest stays.
-const MOST_TEXTURE_DROP: u32 = 2;
+/// coarsest stays (3: every streamed texture at the coarsest band).
+const MOST_TEXTURE_DROP: u32 = 3;
 
 /// The levels below the title's choice; read at every band the title
 /// chooses.

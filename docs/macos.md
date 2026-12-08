@@ -1,0 +1,58 @@
+# larp on a Mac (experimental)
+
+This fork adds a jerry-rigged path for Apple silicon Macs, aimed at the
+**8 GB MacBook Neo (A18 Pro)**. It is an experiment: expect it to crash, to
+stop at the first shader build, or to run at a few frames a second. Nothing
+here is tested on a real Mac yet.
+
+You still need your own game files (the folder with `game_scarlett_master.exe`
+and the `.rpf` archives). This repository contains none.
+
+## What you need
+
+- An Apple silicon Mac on **macOS 15.4 or newer** (Rosetta runs AVX2 code from there).
+- **Rosetta 2** (the launcher offers to install it).
+- A Wine with Apple's **D3DMetal**: the newest **CrossOver** (free trial, recommended),
+  or Whisky / Apple's Game Porting Toolkit. Newer D3DMetal (GPTK 3/4) matters: larp needs
+  DirectX 12 Ultimate features.
+- About 30 GB free disk space (shader cache and macOS swap).
+
+## Steps
+
+1. On GitHub, open this repository's **Actions** tab, pick the latest **Mac kit** run, and
+   download **larp-mac-kit** (enable Actions for the fork first if GitHub asks).
+2. Unzip it twice (the download holds `larp-mac-kit.zip`) into a folder in your home folder.
+3. Right-click **Start on Mac.command** > **Open** (the first time only; it is not signed).
+4. Choose your game folder when asked. The first start translates every shader once; on this
+   Mac that can take an hour or more. Leave the window visible: D3DMetal can hang if the
+   game window is hidden.
+
+Options (run from Terminal): `./Start\ on\ Mac.command --textures 3` for the lowest textures,
+`--pick-game` to choose the game folder again, `--no-hud` to hide Apple's performance HUD.
+
+## What the Mac changes do
+
+- larp sees that it runs under Wine on macOS (`wine_get_host_version`) and logs a
+  `host           Wine ... on Darwin` line.
+- D3DMetal may present the Mac's GPU as an AMD card; larp no longer turns on the AMD
+  Windows driver workarounds for it.
+- larp normally refuses a GPU without D3D12 *enhanced barriers*. On a Mac it goes on if the
+  translation layer has the needed interfaces (`LARP_ENHANCED_BARRIERS=assume`).
+- Lower memory use: Series S mode, textures 2 levels down (new 3rd level for the lowest),
+  a small streaming budget, the layer's GPU budget at 3/5 of what the system offers, the
+  title's own upscaler at half resolution, 30 fps, no frame generation.
+- `LARP_MAC_DEFAULTS=0` turns the Mac defaults off; `=1` forces them on.
+
+## Reading what happened
+
+Logs are in `logs/` beside the launcher. Look for:
+
+| Log says | Meaning |
+|---|---|
+| `skipping adapter` / `no ID3D12Device10` | This D3DMetal lacks enhanced barriers: try a newer CrossOver / GPTK. |
+| `host device: mesh shaders supported=false` | No mesh shaders: much of the world will not draw. |
+| illegal instruction, exit right away | Rosetta without AVX2: update macOS. |
+| `device removed`, freezes, swap full | Out of memory: `--textures 3`, quit every other app. |
+
+With 8 GB of memory shared by macOS, the GPU and a game made for a console with 10 GB,
+running at all would be a win. Playable frame rates are not expected.

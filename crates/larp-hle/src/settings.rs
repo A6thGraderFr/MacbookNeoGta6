@@ -270,6 +270,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "0" => Some(0.0),
             "1" => Some(1.0),
             "2" if s.target == Target::TextureDetail => Some(2.0),
+            "3" if s.target == Target::TextureDetail => Some(3.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
         Target::Language => {
@@ -312,7 +313,10 @@ fn ours(target: Target, value: Option<f64>) {
         Target::Exposure => larp_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
         Target::Borderless => larp_gpu::ask_borderless(value.map(|v| v >= 0.5)),
         Target::FrameGenerator => larp_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
-        Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
+        // On a Mac (8 GB shared by everything) two levels down unless asked otherwise.
+        Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(
+            value.unwrap_or(if crate::platform::mac_defaults() { 2.0 } else { 0.0 }) as u32,
+        ),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
         Target::DarnerMouse => crate::modules::gameinput::mnk::set_enabled(value == Some(1.0)),
         Target::Language => {
@@ -347,6 +351,7 @@ fn display_choice(target: Target, text: &str) -> String {
         "full" => Some("menu.choice.full"),
         "1 level down" => Some("menu.choice.1_level_down"),
         "2 levels down" => Some("menu.choice.2_levels_down"),
+        "3 levels down" => Some("menu.choice.3_levels_down"),
         "auto" => Some("menu.choice.auto"),
         _ => None,
     };

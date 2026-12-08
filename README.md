@@ -6,6 +6,8 @@ larp is a compatibility layer that runs Xbox Series titles natively on Windows, 
 
 **[⬇ Download the latest release](https://github.com/iceboerg00/larp-amd/releases/latest)** — one zip, ready to run.
 
+> 🍎 **This fork:** an experimental Mac path (Apple silicon, aimed at the 8 GB MacBook Neo). See [docs/macos.md](docs/macos.md): download the **Mac kit** from the Actions tab and run `Start on Mac.command`.
+
 ---
 
 ## Quick start
