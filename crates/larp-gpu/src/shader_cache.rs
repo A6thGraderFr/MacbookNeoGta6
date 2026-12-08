@@ -535,7 +535,7 @@ fn encode(s: &HostShader) -> Vec<u8> {
     let stage = STAGES.iter().position(|&x| x == s.stage).unwrap_or(0) as u32;
     word(&mut out, stage);
     word(&mut out, s.dxil.len() as u32);
-    out.extend(&s.dxil);
+    out.extend_from_slice(&s.dxil);
     word(&mut out, s.user_data.len() as u32);
     for u in &s.user_data {
         for v in [u.index, u32::from(u.slot), root_code(u.root), u.dword] {
@@ -690,7 +690,7 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
     }
     r.0.is_empty().then_some(HostShader {
         stage,
-        dxil,
+        dxil: dxil.into(),
         user_data,
         samplers,
         static_samplers,

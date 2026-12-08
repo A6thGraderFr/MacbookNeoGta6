@@ -1,14 +1,17 @@
 #!/bin/bash
 # larp on a Mac (Apple silicon): starts bin/larp.exe through Wine with Apple's
-# D3DMetal (CrossOver, Game Porting Toolkit or Whisky), with settings for a
-# low-memory Mac such as the 8 GB MacBook Neo.
+# D3DMetal (CrossOver 24 or newer, or another Wine 9.0+ with D3DMetal), with
+# settings for a low-memory Mac such as the 8 GB MacBook Neo. Whisky and other
+# Wine 7.7 / 8.0 builds cannot run it (no memory placeholders).
 #
 # Double-click it in Finder (first time: right-click > Open). Options:
 #   --pick-game      choose the game folder again
 #   --textures N     texture detail: 0 full, 1, 2 (default), 3 = lowest
 #   --series-x       act as a Series X (needs far more memory; not for 8 GB)
 #   --no-hud         no Metal performance HUD
-# Environment: LARP_WINE=/path/to/wine to use a particular Wine.
+#   --check-copies   test larp's in-process memory copy under this Wine, then stop
+# Environment: LARP_WINE=/path/to/wine to use a particular Wine;
+#              LARP_ANY_WINE=1 starts even with a Wine older than 9.0.
 #
 # Experimental. Expect crashes; logs go to logs/ beside this file.
 
@@ -84,8 +87,36 @@ if [ -z "$WINE" ]; then
     if [ -n "$w" ] && [ -x "$w" ]; then WINE="$w"; KIND=wine; break; fi
   done
 fi
-[ -n "$WINE" ] || die "No Wine with D3DMetal found. Install CrossOver (codeweavers.com, free trial) or Whisky / Apple's Game Porting Toolkit, or set LARP_WINE."
+[ -n "$WINE" ] || die "No Wine with D3DMetal found. Install CrossOver 24 or newer (codeweavers.com, free trial), or set LARP_WINE to a Wine 9.0+ with D3DMetal."
 say "Wine: $WINE ($KIND)"
+
+# Wine 9.0 or newer: the game's memory is mapped with memory placeholders
+# (VirtualAlloc2 MEM_RESERVE_PLACEHOLDER, MapViewOfFile3), which Wine 8.0
+# refuses and Wine 7.7 does not have at all. CrossOver 24 is Wine 9.0.
+too_old() {
+  if [ "${LARP_ANY_WINE:-0}" = 1 ]; then
+    echo "Warning: $1 is older than Wine 9.0; starting anyway (LARP_ANY_WINE=1)."
+    return
+  fi
+  die "$1 cannot run the game: it lacks the memory placeholders larp maps the game's memory with (Wine 9.0 and newer have them). Install CrossOver 24 or newer. LARP_ANY_WINE=1 starts anyway."
+}
+if [ "$KIND" = crossover ]; then
+  CX_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$CX_APP/Contents/Info.plist" 2>/dev/null)"
+  case "${CX_VERSION%%.*}" in
+    ''|*[!0-9]*) echo "Note: could not read CrossOver's version; it must be 24 or newer." ;;
+    *) [ "${CX_VERSION%%.*}" -ge 24 ] || too_old "CrossOver $CX_VERSION" ;;
+  esac
+else
+  WINE_VERSION="$(WINEDEBUG=-all "$WINE" --version 2>/dev/null | head -n 1)"
+  WINE_MAJOR="$(printf '%s' "$WINE_VERSION" | sed -n 's/^wine-\([0-9][0-9]*\)\..*/\1/p')"
+  if [ -z "$WINE_MAJOR" ]; then
+    echo "Note: could not read this Wine's version (${WINE_VERSION:-no answer}); it must be 9.0 or newer."
+  elif [ "$WINE_MAJOR" -lt 9 ]; then
+    too_old "This Wine ($WINE_VERSION)"
+  else
+    echo "$WINE_VERSION"
+  fi
+fi
 
 PREFIX_ARGS=()
 if [ "$KIND" = crossover ]; then

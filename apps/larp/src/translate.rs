@@ -607,7 +607,7 @@ fn check(
     let Some(v) = checks.validator.as_mut() else {
         return;
     };
-    match v.validate(&mut shader.dxil) {
+    match v.validate(shader.dxil.to_mut()) {
         Ok(()) => {
             *counter(t, shader.stage, 2) += 1;
             if t.list {

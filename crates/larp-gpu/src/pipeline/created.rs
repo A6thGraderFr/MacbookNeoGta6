@@ -502,7 +502,7 @@ fn stored_containers() -> &'static [u8] {
             return &[];
         };
         let len = file.metadata().map_or(0, |m| m.len());
-        if let Some(mapped) = map_read_only(&file, len) {
+        if let Some(mapped) = crate::mapped::read_only(&file, len) {
             if walk_shaders(mapped, |_| {}) == len {
                 tracing::info!(
                     mb = len >> 20,
@@ -510,7 +510,7 @@ fn stored_containers() -> &'static [u8] {
                 );
                 return mapped;
             }
-            unmap(mapped);
+            crate::mapped::unmap(mapped);
         }
         let mut read = std::fs::read(&path).unwrap_or_default();
         read.truncate(walk_shaders(&read, |_| {}) as usize);
@@ -523,37 +523,6 @@ fn stored_containers() -> &'static [u8] {
         );
         Box::leak(read.into_boxed_slice())
     })
-}
-
-/// `len` bytes of `file` from its start, mapped read-only until the process
-/// ends; none for an empty file or where the system refuses.
-fn map_read_only(file: &std::fs::File, len: u64) -> Option<&'static [u8]> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READONLY};
-    let len = usize::try_from(len).ok().filter(|&len| len > 0)?;
-    // SAFETY: a file of ours opened for reading; a section of its whole
-    // length.
-    let section =
-        unsafe { CreateFileMappingW(file.as_raw_handle(), std::ptr::null(), PAGE_READONLY, 0, 0, std::ptr::null()) };
-    if section.is_null() {
-        return None;
-    }
-    // SAFETY: a live section; the view keeps it, and the file, after their
-    // handles are closed.
-    let view = unsafe { MapViewOfFile(section, FILE_MAP_READ, 0, 0, len) };
-    // SAFETY: our handle.
-    unsafe { CloseHandle(section) };
-    // SAFETY: `len` readable bytes, mapped until [`unmap`] (never, for the
-    // slice [`stored_containers`] keeps).
-    (!view.Value.is_null()).then(|| unsafe { std::slice::from_raw_parts(view.Value.cast::<u8>().cast_const(), len) })
-}
-
-/// Unmaps a view of [`map_read_only`] that nothing holds.
-fn unmap(view: &'static [u8]) {
-    use windows_sys::Win32::System::Memory::{MEMORY_MAPPED_VIEW_ADDRESS, UnmapViewOfFile};
-    // SAFETY: a view of ours, held by no one.
-    unsafe { UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: view.as_ptr().cast_mut().cast() }) };
 }
 
 /// The listed thread owns this index. Many recipes name the same shader: a

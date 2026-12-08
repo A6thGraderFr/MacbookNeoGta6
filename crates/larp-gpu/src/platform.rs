@@ -152,6 +152,73 @@ fn ask_wine() -> Option<WineHost> {
     }
 }
 
+/// Whether the host has the memory placeholders the title's memory is made
+/// with (`larp_hle` xmem: its physical pages are views of sections mapped
+/// in place of placeholders, `MEM_RESERVE_PLACEHOLDER`, `MapViewOfFile3`
+/// with `MEM_REPLACE_PLACEHOLDER`), tried on 64 KiB of the process's own:
+/// `Err` names what is missing. Windows has them since 10 1803 and Wine
+/// since 9.0. Wine 8.0 (CrossOver 23) refuses the placeholder and Wine 7.7
+/// (Whisky, Apple's first toolkit) does not export `MapViewOfFile3` at all,
+/// so a call to it would end the process: its export is looked up first.
+pub fn placeholders() -> Result<(), &'static str> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+    use windows_sys::Win32::System::Memory::{
+        CreateFileMappingW, MEM_RELEASE, MEM_REPLACE_PLACEHOLDER, MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, MapViewOfFile3,
+        PAGE_NOACCESS, PAGE_READWRITE, UnmapViewOfFile2, VirtualAlloc2, VirtualFree,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    const BYTES: usize = 64 << 10;
+    // SAFETY: plain lookups in modules every process has loaded.
+    let exported = [c"kernelbase.dll", c"kernel32.dll"].iter().any(|module| unsafe {
+        let handle = GetModuleHandleA(module.as_ptr().cast());
+        !handle.is_null()
+            && GetProcAddress(handle, c"MapViewOfFile3".as_ptr().cast()).is_some()
+            && GetProcAddress(handle, c"UnmapViewOfFile2".as_ptr().cast()).is_some()
+    });
+    if !exported {
+        return Err("MapViewOfFile3 is not exported");
+    }
+    // SAFETY: a fresh reservation of our own, released below.
+    let at = unsafe {
+        VirtualAlloc2(
+            GetCurrentProcess(),
+            std::ptr::null(),
+            BYTES,
+            MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
+            PAGE_NOACCESS,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if at.is_null() {
+        return Err("a placeholder reservation (MEM_RESERVE_PLACEHOLDER) is refused");
+    }
+    // SAFETY: plain section creation.
+    let section =
+        unsafe { CreateFileMappingW(INVALID_HANDLE_VALUE, std::ptr::null(), PAGE_READWRITE, 0, BYTES as u32, std::ptr::null()) };
+    let mut replaced = false;
+    if !section.is_null() {
+        // SAFETY: maps our section over exactly our placeholder.
+        let view = unsafe {
+            MapViewOfFile3(section, GetCurrentProcess(), at, 0, BYTES, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, std::ptr::null_mut(), 0)
+        };
+        replaced = view.Value == at;
+        if !view.Value.is_null() {
+            // SAFETY: our view; unmapped whole, it leaves no placeholder.
+            unsafe { UnmapViewOfFile2(GetCurrentProcess(), view, 0) };
+        }
+        // SAFETY: our handle.
+        unsafe { CloseHandle(section) };
+    }
+    if !replaced {
+        // SAFETY: our placeholder, still there.
+        unsafe { VirtualFree(at, 0, MEM_RELEASE) };
+        return Err("a section view cannot replace a placeholder (MapViewOfFile3, MEM_REPLACE_PLACEHOLDER)");
+    }
+    Ok(())
+}
+
 /// The macOS major version of a Darwin kernel release: Darwin 20 to 24
 /// are macOS 11 to 15; from Darwin 25 Apple names the macOS by the year
 /// (macOS 26 "Tahoe" is Darwin 25, macOS 27 Darwin 26).

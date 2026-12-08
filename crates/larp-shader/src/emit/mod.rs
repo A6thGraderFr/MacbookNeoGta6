@@ -238,8 +238,11 @@ pub fn container_digest(container: &[u8]) -> [u8; 16] {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostShader {
     pub stage: HwStage,
-    /// The DXIL container, hashed as D3D12 expects.
-    pub dxil: Vec<u8>,
+    /// The DXIL container, hashed as D3D12 expects: the translator's own
+    /// bytes, or for a translation kept on disk a slice of its entry mapped
+    /// read-only (`larp-gpu` `shader_cache`), pages of the file the system
+    /// can let go and read again rather than memory of the process's own.
+    pub dxil: std::borrow::Cow<'static, [u8]>,
     /// The user-data dwords the shader reads.
     pub user_data: Vec<UserData>,
     /// Immediate samplers: the four sampler words of `s<n>`.
@@ -397,7 +400,7 @@ pub fn quad_mask_ps(first: &[u8]) -> Result<HostShader, ShaderError> {
     s.m.terminate(b, bitcode::Term::Ret);
     Ok(HostShader {
         stage: HwStage::Ps,
-        dxil: s.finish(),
+        dxil: s.finish().into(),
         user_data: vec![UserData { index: 0, slot: 0, root: RootType::Other(USER_QUAD_MASK), dword: 0 }],
         samplers: Vec::new(),
         static_samplers: Vec::new(),
@@ -1208,7 +1211,7 @@ fn emit_program(
     let wave_size = l.wave_size;
     let shader = HostShader {
         stage: native.stage,
-        dxil: l.dxil,
+        dxil: l.dxil.into(),
         user_data: l.user_data,
         static_samplers: l
             .samplers

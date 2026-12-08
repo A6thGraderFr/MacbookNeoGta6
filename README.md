@@ -18,8 +18,9 @@ affiliated with or endorsed by any game developer or publisher.
 
 ## Quick start (Mac)
 
-1. Install the newest **[CrossOver](https://www.codeweavers.com/crossover)** (free trial), or
-   Whisky / Apple's Game Porting Toolkit. You need **macOS 15.4+** and Rosetta 2.
+1. Install **[CrossOver](https://www.codeweavers.com/crossover) 24 or newer** (free trial; the
+   newest is best). You need **macOS 15.4+** and Rosetta 2. Whisky and other Wine 7.7 / 8.0
+   builds **cannot** run it: larp needs Wine 9.0 or newer (the launcher checks).
 2. In this repository: **Actions → Mac kit → latest run → Artifacts → larp-mac-kit**.
    (Turn Actions on for the fork first if it is off.)
 3. Unzip it twice, right-click **`Start on Mac.command` → Open**, pick your game folder.
@@ -48,9 +49,11 @@ Full guide, log reading and troubleshooting: **[docs/macos.md](docs/macos.md)**.
 | Decoded-texture store: 24 GB cap, 64 MB write queue on Mac | 256 GB / 256 MB defaults do not fit a MacBook Neo |
 | Pipeline cache folder keyed by Wine + macOS, not vkd3d-proton's blob header | D3DMetal's blobs have no such header; compiled shaders are reused between runs |
 | Stored shader containers mapped from disk for the run, not copied into RAM | macOS can drop and re-read those pages; the start held that file twice and a copy of every container |
+| **Translated shaders' code kept in a mapped file**, not in RAM (`LARP_SHADER_CODE_FILE`) | The code of every shader translated in a run was held in RAM for the whole run; now it is pages of one file of the run's, which macOS drops under pressure instead of swapping. Works on every OS |
+| Startup checks: Wine 9.0+ (launcher and larp), CPU features under Rosetta (larp) | Wine 7.7 / 8.0 (Whisky, CrossOver 23) lack the memory placeholders the game's memory needs; without AVX2 the game stops at once. Both now say so up front |
 | Startup check: can the GPU read game memory where it lies (`LARP_UMA_PROBE`) | On a Mac the GPU's copies of game memory are the same RAM twice; the answer says whether they can go |
 | Memory breakdown in the log once a minute on Mac | Says where the 8 GB went: copies, textures, budget |
-| **Game memory copied inside the process** under Wine, not through Windows calls (`LARP_WINE_IN_PLACE`) | Wine 9.0 and older (CrossOver 24, GPTK 2, Whisky) freeze the whole game for each of thousands of copies a frame on macOS; every Wine sends each write through the wineserver |
+| **Game memory copied inside the process** under Wine, not through Windows calls (`LARP_WINE_IN_PLACE`) | Wine 9.0 to 9.10 (CrossOver 24 is 9.0) freezes the whole game for each of thousands of copies a frame on macOS; every Wine sends each write through the wineserver |
 | `mac/Start on Mac.command` + **Mac kit** workflow | One-click start; a Windows build without a Windows PC |
 
 ### Mac switches
@@ -66,6 +69,7 @@ Full guide, log reading and troubleshooting: **[docs/macos.md](docs/macos.md)**.
 | `LARP_WATCH_HOT` | `100` (ms) | `0` re-arms write tracking on every page at every asking, as on a PC |
 | `LARP_UMA_PROBE` | on | `0` skips the startup check of whether the GPU can read game memory in place |
 | `LARP_WINE_IN_PLACE` | on | `0` copies game memory through Windows calls again (`1` turns it on under any Wine) |
+| `LARP_SHADER_CODE_FILE` | on | `0` keeps translated shaders' code in RAM again |
 
 Every other `LARP_*` switch is in [docs/environment-variables.md](docs/environment-variables.md)
 (written for the Windows builds; some rows describe upstream features).
