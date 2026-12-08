@@ -1708,7 +1708,7 @@ pub(crate) fn memory_line() {
     let [containers, container_bytes, translations, translation_bytes, stored, mapped] = crate::pipeline::kept();
     tracing::info!(
         "  shaders kept for the run: {containers} containers {} MB ({} MB of them pages of the stored file, which the \
-         system can let go), {translations} translations {} MB ({} MB of them pages of the shader cache's files, \
+         system can let go), {translations} translations {} MB ({} MB of them pages of the run's code file, \
          likewise)",
         container_bytes >> 20,
         stored >> 20,

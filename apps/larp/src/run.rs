@@ -85,6 +85,33 @@ pub fn run(
         Console::SeriesS => larp_hle::console::Console::SeriesS,
     });
     println!("console        {}", larp_hle::console::current().name());
+    // The title is built for the console's Zen 2 CPU. Rosetta translates
+    // AVX, AVX2, FMA, F16C and BMI only on macOS 15 and newer, the AVX ones
+    // only with ROSETTA_ADVERTISE_AVX=1 (the Mac launcher sets it): said
+    // before the title stops on an instruction the CPU does not have.
+    #[cfg(target_arch = "x86_64")]
+    {
+        let missing: Vec<&str> = [
+            ("AVX", std::arch::is_x86_feature_detected!("avx")),
+            ("AVX2", std::arch::is_x86_feature_detected!("avx2")),
+            ("FMA", std::arch::is_x86_feature_detected!("fma")),
+            ("F16C", std::arch::is_x86_feature_detected!("f16c")),
+            ("BMI1", std::arch::is_x86_feature_detected!("bmi1")),
+            ("BMI2", std::arch::is_x86_feature_detected!("bmi2")),
+        ]
+        .into_iter()
+        .filter_map(|(name, have)| (!have).then_some(name))
+        .collect();
+        if !missing.is_empty() {
+            println!(
+                "host problem   the CPU (or Rosetta) reports no {}: the game is built for the console's Zen 2 CPU and \
+                 may stop on its first such instruction. On a Mac: macOS 15 or newer, started with \
+                 ROSETTA_ADVERTISE_AVX=1 (the Mac launcher sets it).",
+                missing.join(", ")
+            );
+            tracing::error!(missing = %missing.join(","), "host: CPU features the title is built for are missing");
+        }
+    }
     // Under Wine, what it runs on: on a Mac the GPU is reached through a
     // translation to Metal and its memory is the Mac's (`larp_hle::platform`).
     if let Some(wine) = larp_hle::platform::wine_host() {
@@ -96,6 +123,18 @@ pub fn run(
             wine.release,
             if larp_hle::platform::mac_defaults() { ", Mac defaults on (LARP_MAC_DEFAULTS=0 turns them off)" } else { "" },
         );
+        // The title's physical pages are mapped in place of placeholders
+        // (`larp_hle` xmem), which Wine has only from 9.0: said before the
+        // title fails on them, with what to use instead.
+        if let Err(missing) = larp_hle::platform::placeholders() {
+            println!(
+                "host problem   this Wine ({}) lacks memory placeholders ({missing}), which the game's memory is \
+                 mapped with: it will fail to map its memory. Use Wine 9.0 or newer (CrossOver 24 or newer); \
+                 Whisky and Wine 8.0 builds cannot run it.",
+                wine.version
+            );
+            tracing::error!(version = %wine.version, missing, "host: this Wine lacks memory placeholders (Wine 9.0+ needed)");
+        }
     }
     larp_hle::cardmem::ask(card_budget.map(|mb| mb << 20));
     let dlls = larp_loader::load_title_dlls(image.info(), title_dir, &images, &wanted)?;

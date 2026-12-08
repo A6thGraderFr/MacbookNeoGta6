@@ -464,94 +464,25 @@ fn cached(
         let path = cache
             .get_or_convert(&converter, &input)
             .map_err(|e| format!("{e:#}"))?;
-        let entry = {
+        let bytes = {
             let _zone = larp_tracy::zone!("shader cache: read");
-            Entry::open(&path)
+            std::fs::read(&path).ok()
         };
-        if let Some(shader) = entry.as_ref().and_then(Entry::decode) {
+        if let Some(shader) = bytes.as_deref().and_then(decode) {
             let ran = converter.ran.load(Ordering::Relaxed);
             let (counter, what) = if ran { (&MISSES, "translated and cached") } else { (&HITS, "from the cache") };
             let count = counter.fetch_add(1, Ordering::Relaxed) + 1;
             if !ran && BY_REVISIONS.load(Ordering::Relaxed) && spot_check_due(count) {
-                spot_check(id, container, entry.as_ref().map_or(&[][..], Entry::bytes));
+                spot_check(id, container, bytes.as_deref().unwrap_or_default());
             }
             tracing::trace!(path = %path.display(), "shader cache: {what}");
             return Ok(shader);
         }
         tracing::debug!(path = %path.display(), "shader cache: entry unreadable, translated again");
-        // A file with a view open cannot be removed.
-        if let Some(Entry::Mapped(view)) = entry {
-            crate::mapped::unmap(view);
-        }
         let _ = std::fs::remove_file(&path);
     }
     MISSES.fetch_add(1, Ordering::Relaxed);
     (converter.translate)(container)
-}
-
-/// Whether a kept translation's code is held as a slice of its entry mapped
-/// read-only ([`Entry`]): `LARP_SHADER_CACHE_MAP=0` reads entries into memory.
-fn map_entries() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = !std::env::var("LARP_SHADER_CACHE_MAP").is_ok_and(|v| matches!(v.trim(), "0" | "off"));
-        if !on {
-            tracing::info!("shader cache: translations are read into memory (LARP_SHADER_CACHE_MAP=0)");
-        }
-        on
-    })
-}
-
-/// A cache entry as read: its file mapped read-only, or read into memory
-/// where the mapping is turned off ([`map_entries`]) or refused.
-///
-/// A translation decoded from a mapped entry keeps its code (the DXIL, all
-/// but a few hundred bytes of an entry) as a slice of the mapping, never
-/// unmapped: every translation the layer makes is kept for the run anyway
-/// (`crate::pipeline` `Shader`). Its pages are then the file's, which the
-/// system lets go under memory pressure and reads again when a pipeline is
-/// made with the shader, where a copy of the code was memory of the
-/// process's own, written to swap or compressed when the system wanted it.
-/// Between the decode and a pipeline's making the code is not touched.
-enum Entry {
-    Mapped(&'static [u8]),
-    Read(Vec<u8>),
-}
-
-impl Entry {
-    fn open(path: &std::path::Path) -> Option<Self> {
-        if map_entries() {
-            let file = std::fs::File::open(path).ok()?;
-            let len = file.metadata().map_or(0, |m| m.len());
-            if let Some(view) = crate::mapped::read_only(&file, len) {
-                return Some(Entry::Mapped(view));
-            }
-            static SAID: AtomicBool = AtomicBool::new(false);
-            if len > 0 && !SAID.swap(true, Ordering::Relaxed) {
-                tracing::info!(
-                    error = %std::io::Error::last_os_error(),
-                    "shader cache: an entry could not be mapped, read into memory (said once)"
-                );
-            }
-        }
-        std::fs::read(path).ok().map(Entry::Read)
-    }
-
-    fn bytes(&self) -> &[u8] {
-        match self {
-            Entry::Mapped(view) => view,
-            Entry::Read(bytes) => bytes,
-        }
-    }
-
-    /// The entry's translation; its code a slice of the mapping for a mapped
-    /// entry, a copy for one read.
-    fn decode(&self) -> Option<HostShader> {
-        match *self {
-            Entry::Mapped(view) => decode_with(view, std::borrow::Cow::Borrowed),
-            Entry::Read(ref bytes) => decode_with(bytes, |code| std::borrow::Cow::Owned(code.to_vec())),
-        }
-    }
 }
 
 const MAGIC: &[u8; 4] = b"VSH1";
@@ -675,9 +606,7 @@ fn encode(s: &HostShader) -> Vec<u8> {
     out
 }
 
-/// An entry's translation; `keep` makes the code it holds from the entry's
-/// bytes of it, and is called only for an entry that decodes whole.
-fn decode_with<'a>(bytes: &'a [u8], keep: impl FnOnce(&'a [u8]) -> std::borrow::Cow<'static, [u8]>) -> Option<HostShader> {
+fn decode(bytes: &[u8]) -> Option<HostShader> {
     struct Reader<'a>(&'a [u8]);
     impl<'a> Reader<'a> {
         fn take(&mut self, n: usize) -> Option<&'a [u8]> {
@@ -698,10 +627,7 @@ fn decode_with<'a>(bytes: &'a [u8], keep: impl FnOnce(&'a [u8]) -> std::borrow::
         return None;
     }
     let stage = *STAGES.get(r.word()? as usize)?;
-    let dxil = {
-        let n = r.word()? as usize;
-        r.take(n)?
-    };
+    let dxil = r.list()?;
     let n = r.word()? as usize;
     let mut user_data = Vec::with_capacity(n.min(256));
     for _ in 0..n {
@@ -762,9 +688,9 @@ fn decode_with<'a>(bytes: &'a [u8], keep: impl FnOnce(&'a [u8]) -> std::borrow::
     for _ in 0..n {
         slot_views.push((u8::try_from(r.word()?).ok()?, r.word()?));
     }
-    r.0.is_empty().then(|| HostShader {
+    r.0.is_empty().then_some(HostShader {
         stage,
-        dxil: keep(dxil),
+        dxil: dxil.into(),
         user_data,
         samplers,
         static_samplers,

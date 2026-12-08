@@ -1,28 +1,29 @@
 # Handoff: Mac port state (December 2026)
 
-Everything up to PR 5 is on `main`; the translated-shader memory change (below, "Done (RAM:
-translated shaders...)") is on `claude/intelligent-goodall-9g1pou` until it is merged.
-Nothing here has run on a Mac yet.
+Everything is on `main` (PR 6, the translated-shader memory change and the macOS
+compatibility check, merged last). Nothing here has run on a Mac yet.
 
 ## Status in plain words (8 December 2026)
-- **Where the code is:** all work is in `main`. PRs 1, 2, 4 and 5 came from
+- **Where the code is:** all work is in `main`. PRs 1, 2, 4, 5 and 6 came from
   `claude/intelligent-goodall-9g1pou`, PR 3 from `claude/adoring-pasteur-wiqe0c`, and four
   commits went straight to `main` from that second branch.
 - **Does it build:** the whole workspace type-checks for Windows (`cargo check`, re-run after
-  PR 5). clippy finds nothing on lines the Mac work wrote; its findings are in upstream code. A real Windows build (`cargo build --release`) has not finished anywhere yet:
+  PR 6). clippy finds nothing on lines the Mac work wrote; its findings are in upstream code. A real Windows build (`cargo build --release`) has not finished anywhere yet:
   the Mac kit workflow's only run was stopped when Actions were turned off.
-- **Does it run on a Mac:** unknown. The first blocker to look for is whether D3DMetal offers
-  the D3D12 interfaces larp needs (see "Unverified assumptions").
+- **Does it run on a Mac:** unknown. It needs **Wine 9.0 or newer: CrossOver 24 or newer**.
+  Whisky and other Wine 7.7 / 8.0 builds cannot map the game's memory (see "macOS
+  compatibility check"); the launcher and larp now say so. The next blocker to look for is
+  whether D3DMetal offers the D3D12 interfaces larp needs (see "Unverified assumptions").
 - **Biggest speed change (PR 5):** game memory is copied inside the process under Wine
-  instead of through Windows calls (`LARP_WINE_IN_PLACE`). On CrossOver 24, GPTK 2 and
-  Whisky every such read froze the whole game (thousands a frame); on newer CrossOver it
+  instead of through Windows calls (`LARP_WINE_IN_PLACE`). On CrossOver 24 (Wine 9.0) every
+  such read froze the whole game (thousands a frame); on newer CrossOver it
   still saves a system call per copy, and every write-back skips a wineserver request.
   Run `Start on Mac.command --check-copies` first on the Mac: it tests this under your Wine.
-- **Latest RAM change (after PR 5):** translated shaders are no longer copied into RAM for the
-  whole run. Their code is read from the shader cache's files, mapped read-only, so macOS can
-  drop those pages when memory is short instead of swapping (`LARP_SHADER_CACHE_MAP`). How
-  many MB that is shows in the once-a-minute memory line (`... translations N MB (M MB of them
-  pages of the shader cache's files ...)`).
+- **Latest RAM change (PR 6):** translated shaders' code is no longer held in RAM for the
+  whole run. It is copied into one file of the run's, mapped, so macOS can drop those pages
+  when memory is short instead of swapping (`LARP_SHADER_CODE_FILE`). How many MB that is shows
+  in the once-a-minute memory line (`... translations N MB (M MB of them pages of the run's
+  code file ...)`).
 - **What it does for speed, with no visual change:** steadier frame pacing, precise short
   waits under Wine, the game's busy-waits rest instead of holding a fast core, write
   tracking skips pages the game rewrites every frame, asset streaming runs below the game's
@@ -113,8 +114,9 @@ Nothing here has run on a Mac yet.
   (`mach_vm_write` on macOS) in every version. larp read write-watched heaps and the 4 MiB
   windows through `ReadProcessMemory` (`host::read_to`), wrote what shaders wrote back with
   `ReadProcessMemory` used as a write under Wine (`host::write_mapped`), and made CPU title
-  copies the same way (`host::copy_mapped`). CrossOver 24 is Wine 9.0, GPTK 2 is CrossOver
-  24, Whisky and GPTK 1 are Wine 7.7.
+  copies the same way (`host::copy_mapped`). CrossOver 24 is Wine 9.0, CrossOver 25 Wine 10.0;
+  Whisky and Apple's first toolkit are Wine 7.7 (which cannot run larp at all, see the
+  compatibility check).
 - `safecopy.rs` `wine`: those copies are made with a second `rep movsb` routine
   (`larp_copy_wine`) whose faults (access violation, in-page error, guard page) go to its
   failure return, then the old kernel path runs unchanged. Only where each title side lies in
@@ -134,25 +136,65 @@ Nothing here has run on a Mac yet.
   `ReadProcessMemory` / `NtWriteVirtualMemory` against the copy. Built by the Mac kit
   workflow into `bin/`; `Start on Mac.command --check-copies` runs it under the kit's Wine.
 
-## Done (RAM: translated shaders as pages of the shader cache's files)
+## Done (PR 6, RAM: translated shaders' code in a mapped file of the run's)
 - Every shader the run translates is kept for the run (`pipeline.rs` `Shader::translated`,
-  a `OnceLock` per shader), and with it its DXIL: read from the shader cache entry into a
-  `Vec`, memory of the process's own for the whole run, though only a pipeline's making
-  reads it. The title has thousands of programs (2,677 compute programs alone).
-- `larp-shader` `HostShader::dxil` is now `Cow<'static, [u8]>`. `shader_cache.rs` `Entry`:
-  an entry is mapped read-only (`crate::mapped::read_only`, the helper the stored containers
-  already used, moved out of `pipeline/created.rs`) and decoded with `decode_with`, which keeps
-  the code as a slice of the mapping (offset 12 of the entry); the rest of the entry (bindings,
-  samplers) is still decoded into small vectors. A view is never unmapped once it decodes
-  (the translation lives as long as the process); one that does not decode is unmapped before
-  the entry is removed. A miss writes the entry and maps it the same way, so first runs gain
-  too. Replaced shaders (`shader_replace`) and runs with no cache keep owned code.
-- Counted: `pipeline::kept()[5]`, shown in the memory line and the diagnostics memory line.
-- `LARP_SHADER_CACHE_MAP=0` (or `off`) reads entries into memory as before. Mapping that
-  fails falls back to a read (said once).
+  a `OnceLock` per shader), and with it its DXIL, though only a pipeline's making reads it.
+  The title has thousands of programs (2,677 compute programs alone).
+- `larp-shader` `HostShader::dxil` is now `Cow<'static, [u8]>`. `pipeline.rs` `keep_code`
+  moves each kept translation's code (and each quad mask variant's) into
+  `mapped::Arena`: one file per run, `translated-code-<pid>.bin` in the pipeline cache folder,
+  opened delete-on-close (a crash deletes it too; leftovers are removed at the next start),
+  mapped in 16 MiB chunks (each a section and a writable view; the file grows with each), 16
+  bytes aligned, at most 4 GiB. A chunk is flushed (`FlushViewOfFile`) when the next opens, so
+  its pages are clean before macOS needs them. Replacements and translations from any source
+  (cache hit, miss, no cache) all go there; with no pipeline cache folder, a refused chunk or a
+  full file, the code stays in memory (said once).
+- First version (not merged) mapped each shader cache entry file instead. The compatibility
+  check below found that under Wine every mapped view holds its file open in the wineserver,
+  so it was replaced before merge.
+- Counted: `pipeline::kept()[5]`, in the memory line and the diagnostics memory line.
+- `LARP_SHADER_CODE_FILE=0` (or `off`) keeps the code in memory.
 - The shader cache keys on the translator's sources while `translation-manifest.txt` is stale
-  (it already was on `main`), so this change translates every shader once more on a machine
-  that has a cache from an older build. The owner has not run the game yet: no cost there.
+  (it already was on `main`); `HostShader`'s field type changed, so a cache from an older build
+  is translated once more. The owner has not run the game yet: no cost there.
+
+## macOS compatibility check (PR 6, from Wine's source; wine-mirror tags 7.7, 8.0, 9.0, 10.0)
+- **Mapped files and the wineserver.** `server/mapping.c` `map_view` makes every view hold the
+  mapping's fd (`view->fd = grab_object(mapping->fd)`); views of one file share one fd
+  (`get_fd_object_for_mapping` matches the inode, access and sharing), another file is a
+  `dup` of its descriptor. The wineserver serves every process of the bottle, with the open
+  file limit Wine's loader raises to `kern.maxfilesperproc` (at least `OPEN_MAX`, 10,240;
+  `dlls/ntdll/unix/loader.c` `set_max_limit`). It also finds views by walking a per-process
+  list (`find_mapped_view`) on each unmap and committed-range request, which the title's
+  physical page maps make. One mapped file per translation would have used thousands of fds
+  and list entries: fixed by the single run file. Other mappings checked: the stored containers
+  (one file), the title's physical pages (one temp file per section, a few sections), the
+  startup probes (released): fine.
+- **Writable file views on macOS.** `map_file_into_view` maps a writable view of a file with
+  `mmap(MAP_SHARED)`, so the run file's pages are the file's; `NtFlushVirtualMemory` of the own
+  process is a local `msync(MS_ASYNC)`. A section larger than its file grows it (`grow_file`,
+  sparse: `pwrite` of one byte and `ftruncate`) when the handle can write. Chunks start on 64
+  KiB offsets, so every mapping lines up with macOS's 16 KiB pages under Rosetta.
+- **Wine 9.0 or newer is required.** The title's memory (`larp-hle` xmem) is reserved with
+  `VirtualAlloc2` (`MEM_RESERVE_PLACEHOLDER`, address requirements) and its physical pages
+  mapped with `MapViewOfFile3` (`MEM_REPLACE_PLACEHOLDER`), split and joined with
+  `MEM_PRESERVE_PLACEHOLDER` / `MEM_COALESCE_PLACEHOLDERS`. Wine 9.0 and 10.0 have all of it.
+  Wine 8.0 (CrossOver 23) has no placeholder support in `ntdll` and ignores extended
+  parameters in `NtMapViewOfSectionEx`. Wine 7.7 (Whisky, Apple's first toolkit) ignores every
+  extended parameter of `NtAllocateVirtualMemoryEx` and does not export `MapViewOfFile3` or
+  `UnmapViewOfFile2` at all. Added: the launcher reads the CrossOver version (`Info.plist`,
+  24 or newer) or `wine --version` (9 or newer) and stops on an older one (`LARP_ANY_WINE=1`
+  starts anyway); larp tries a placeholder reservation and a section view replacing it at
+  start (`platform::placeholders`, the export looked up first) and prints `host problem` with
+  what is missing. Docs no longer offer Whisky.
+- **CPU under Rosetta.** No compile-time CPU flags (`.cargo/config.toml`, workflow); the one
+  AVX2 routine in larp (`shadow.rs` `changed_runs_avx2`) is behind `is_x86_feature_detected!`.
+  The title itself is built for Zen 2: larp now prints `host problem` at start when the CPU
+  reports no AVX, AVX2, FMA, F16C, BMI1 or BMI2 (Rosetta before macOS 15, or no
+  `ROSETTA_ADVERTISE_AVX=1`).
+- **Launcher.** `bash -n` passes; shellcheck finds only SC2155 (style, old lines). The new
+  version check uses only bash 3.2 and BSD tools (`PlistBuddy`, `sed -n`, `head -n`); its
+  parse was tried on `wine-7.7`, `wine-9.0 (CrossOver)` and an unreadable answer.
 
 ## Bug scan (8 December, after PR 4)
 - Read this fork's own Mac code: precise naps (`platform::nap`), resting busy-waits
@@ -175,8 +217,8 @@ Nothing here has run on a Mac yet.
   whole (title memory and host texture; streamed mips go straight to the host texture).
 - Shader containers and translations are kept for the run (`pipeline.rs` `KEPT`; at info in
   the once-a-minute memory line). Containers stored by earlier runs are now pages of the
-  mapped `created-shaders.bin`; translations' code is now pages of the shader cache's files
-  (above), the small rest of each translation the process's own memory.
+  mapped `created-shaders.bin`; translations' code is now pages of the run's code file (PR 6),
+  the small rest of each translation the process's own memory.
 - Not changed: the window grid (a 256 KiB grid tripled copying per frame), the snapshot pool
   size and card copies (both trade RAM for CPU time; the memory line shows which is larger).
 
@@ -211,18 +253,20 @@ Nothing here has run on a Mac yet.
   9.0 installs in this container but aborts in its own loader (`free(): invalid pointer`)
   before any Windows code runs. Nothing of PR 5 has run under Wine yet.
 
-- RAM change (translated shaders): `cargo check` of the workspace (all targets) and of
-  `larp-gpu --features diagnostics --tests` pass with only the old warnings; clippy adds
-  nothing on the changed lines. A scratch test on Linux runs the new `decode_with` against
-  `encode`: the code decodes as a slice at offset 12 of the entry, equal to the original, and
-  an entry one byte short or long is refused without the code being kept. `larp-shader` unit
-  tests pass on Linux. Not run under Wine or on a Mac.
+- PR 6: `cargo check` of the workspace (all targets) and of `larp-gpu --features diagnostics
+  --tests` pass with only the old warnings; clippy adds nothing on the changed lines. A scratch
+  test on Linux runs `Arena::keep`'s own code with the mapping calls replaced by memory: copies
+  16-byte aligned, a chunk filled exactly, the next one opened and the old one flushed, a thing
+  bigger than a chunk in a chunk of its own (64 KiB multiple), nothing kept past the cap.
+  `larp-shader` unit tests pass on Linux. Nothing of PR 6 has run under Wine or on a Mac,
+  including the placeholder probe and the CPU line.
 
 ## Unverified assumptions
-- RAM change: that Wine maps a read-only view of a regular file with `mmap` on macOS (it does
-  in upstream `map_file_into_view`; the stored containers rely on the same), so the pages are
-  the file's and macOS can drop them; that thousands of small views (one per translation,
-  64 KiB of address space each) cost nothing worth measuring. Read the memory line.
+- PR 6: that CrossOver's Wine keeps upstream's mapping code (above); that
+  `FILE_FLAG_DELETE_ON_CLOSE` with a mapped file deletes it at exit there as upstream does;
+  which Wine Apple's Game Porting Toolkit 2/3 builds on (the launcher reads `wine --version`
+  rather than guessing). That Rosetta on macOS 15+ reports FMA, F16C and BMI1/2 with
+  `ROSETTA_ADVERTISE_AVX=1` (community reports; the new line will show it).
 - PR 5: that CrossOver's and Apple's Wine builds keep upstream's `NtReadVirtualMemory` and
   `server/mach.c` (they are patched forks); that Rosetta reports the exact `rep movsb`
   address on a fault (upstream's in-place reads already rely on it on a Mac).
@@ -242,10 +286,10 @@ Nothing here has run on a Mac yet.
 
 ## Next steps, by value
 1. Run the Mac kit workflow; fix the Windows build if it fails.
-2. On the Mac: `Start on Mac.command --check-copies` (all PASS expected; the timing line says
+2. On the Mac (CrossOver 24 or newer): `Start on Mac.command --check-copies` (all PASS expected; the timing line says
    what Wine's own copy costs there), then the first run: read the `host device:` lines
    (adapter, barriers, mesh shaders, wave lanes), the once-a-minute copy line, and the memory
-   line's `translations ... MB (... MB of them pages of the shader cache's files)`.
+   line's `translations ... MB (... MB of them pages of the run's code file)`.
 3. If D3DMetal lacks the enhanced-barrier interfaces: a legacy `ResourceBarrier` fallback in
    `crates/larp-gpu/src/barriers.rs` (layouts map to states; buffers need state tracking).
 4. Compact always-on FPS counter (was started then dropped): reuse the sampler in

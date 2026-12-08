@@ -12,9 +12,14 @@ and the `.rpf` archives). This repository contains none.
 
 - An Apple silicon Mac on **macOS 15.4 or newer** (Rosetta runs AVX2 code from there).
 - **Rosetta 2** (the launcher offers to install it).
-- A Wine with Apple's **D3DMetal**: the newest **CrossOver** (free trial, recommended),
-  or Whisky / Apple's Game Porting Toolkit. Newer D3DMetal (GPTK 3/4) matters: larp needs
-  DirectX 12 Ultimate features.
+- A Wine **9.0 or newer** with Apple's **D3DMetal**: **CrossOver 24 or newer** (free trial; the
+  newest is best). Newer D3DMetal (GPTK 3/4) matters too: larp needs DirectX 12 Ultimate
+  features. **Whisky cannot run it**, nor anything on Wine 7.7 or 8.0 (CrossOver 22/23, Apple's
+  first toolkit): the game's memory is mapped with memory placeholders (`VirtualAlloc2`
+  `MEM_RESERVE_PLACEHOLDER`, `MapViewOfFile3`), which Wine has only from 9.0 (checked in Wine's
+  source: 7.7 does not export `MapViewOfFile3`, 8.0 refuses the placeholder). The launcher
+  reads the Wine version and stops on an older one (`LARP_ANY_WINE=1` starts anyway); larp
+  tries a placeholder at start and prints `host problem` if it fails.
 - About 30 GB free disk space (shader cache and macOS swap).
 
 ## Steps
@@ -44,8 +49,8 @@ in `logs/check-copies.log`).
 - **Game memory copied inside the process** (`LARP_WINE_IN_PLACE`, on by default): every
   frame larp copies thousands of pieces of game memory to the GPU's copies and back (what
   shaders wrote). It used to ask Windows to do each copy (`ReadProcessMemory`,
-  `NtWriteVirtualMemory`). In Wine 9.0 and older, which CrossOver 24, Apple's toolkit 2 and
-  Whisky are built on, each such read is a request to the wineserver, which on macOS
+  `NtWriteVirtualMemory`). In Wine 9.0 to 9.10 (CrossOver 24 is built on 9.0), each such
+  read is a request to the wineserver, which on macOS
   suspends every thread of the game around a `mach_vm_read` of it; each write is a
   wineserver request in every Wine. larp now makes the copy itself, the way Wine 9.20 and
   later do their own read (a plain copy that a fault stops), and falls back to the old way
@@ -94,13 +99,16 @@ in `logs/check-copies.log`).
   copied into memory. macOS can drop those pages and read them again when it is short of RAM,
   where copies could only be compressed or swapped. The start no longer holds the file twice,
   and the list of new shaders waiting to be saved holds the shaders, not another copy of each.
-- **Translated shaders from disk** (`LARP_SHADER_CACHE_MAP`, on by default, every OS): the
-  translated code (DXIL) of every shader the run uses was held in memory for the whole run. It
-  is now read straight from that shader's file in the shader cache (its `shaders` folder), mapped
-  read-only, the same way as the containers above. A pipeline made with the shader reads the
-  pages; otherwise nothing touches them, and macOS drops them for free when it is short of
-  RAM. The memory line says how many MB of translations are such pages. `=0` reads them into
-  memory as before.
+- **Translated shaders' code in a file** (`LARP_SHADER_CODE_FILE`, on by default, every OS):
+  the translated code (DXIL) of every shader the run uses was held in memory for the whole run,
+  though only a pipeline's making reads it. It is now copied into one file of the run's
+  (`translated-code-<n>.bin` in the pipeline cache folder), mapped in 16 MB chunks, and
+  deleted when the run ends. macOS drops those pages for free when it is short of RAM (each
+  chunk is written to the file when the next opens) and reads them back if a pipeline needs
+  them. One file and not one per shader: under Wine every mapped file stays open in the
+  wineserver, which serves every Windows program of the bottle and has a limit on open files;
+  thousands of shaders would have used that up. The memory line says how many MB of
+  translations are in the file. `=0` keeps them in memory as before.
 - Lower memory use: Series S mode, a small streaming budget, the layer's GPU budget at 3/5 of
   what the system offers, no frame generation.
 - Kept pipelines off (`LARP_KEEP_DRAWN`, `1` turns it back on): less RAM, a short hitch at
@@ -151,6 +159,8 @@ Logs are in `logs/` beside the launcher. Look for:
 
 | Log says | Meaning |
 |---|---|
+| `host problem   this Wine (...) lacks memory placeholders` | Wine older than 9.0: install CrossOver 24 or newer. |
+| `host problem   the CPU (or Rosetta) reports no AVX2...` | macOS older than 15, or started without `ROSETTA_ADVERTISE_AVX=1` (use the launcher). |
 | `skipping adapter` / `no ID3D12Device10` | This D3DMetal lacks enhanced barriers: try a newer CrossOver / GPTK. |
 | `host device: mesh shaders supported=false` | No mesh shaders: much of the world will not draw. |
 | illegal instruction, exit right away | Rosetta without AVX2: update macOS. |
