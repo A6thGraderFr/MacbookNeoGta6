@@ -36,7 +36,8 @@ Full guide, log reading and troubleshooting: **[docs/macos.md](docs/macos.md)**.
 | GPU budget = 3/5 of what the system offers on unified memory | The "VRAM" is the same RAM the game uses |
 | Kept pipelines off on Mac (`LARP_KEEP_DRAWN`) | Saves host RAM; costs a hitch at a pipeline's first draw |
 | Present skipped while the window is minimized | D3DMetal can hang for good when the window is hidden |
-| **MacBook Neo settings built in**: 720p, half render size, 30 fps cap, ~60 title quality settings down | Steady 30 on the A18 Pro's GPU, CPU and 8 GB |
+| 30 fps cap by default on Mac (picture and effects untouched) | The console's own rate; steadier on a fanless Mac |
+| **Hot pages**: memory rewritten every frame is not re-armed for write tracking | Each re-arm costs a fault per 4 KiB page under Wine + Rosetta |
 | Even frame pacing on by default on Mac | No 45/21 ms judder when a frame just misses |
 | Pipeline cache folder keyed by Wine + macOS, not vkd3d-proton's blob header | D3DMetal's blobs have no such header; compiled shaders are reused between runs |
 | `mac/Start on Mac.command` + **Mac kit** workflow | One-click start; a Windows build without a Windows PC |
@@ -50,6 +51,7 @@ Full guide, log reading and troubleshooting: **[docs/macos.md](docs/macos.md)**.
 | `LARP_TEXTURE_DETAIL` | `2` | `0` full … `3` lowest (launcher: `--textures N`) |
 | `LARP_KEEP_DRAWN` | off | `1` keeps drawn pipelines in RAM again |
 | `LARP_EVEN_PACING` | on | `0` lets a frame start early to catch up after a late one |
+| `LARP_WATCH_HOT` | `100` (ms) | `0` re-arms write tracking on every page at every asking, as on a PC |
 
 Every other `LARP_*` switch is in [docs/environment-variables.md](docs/environment-variables.md)
 (written for the Windows builds; some rows describe upstream features).

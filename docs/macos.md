@@ -38,13 +38,15 @@ Options (run from Terminal): `./Start\ on\ Mac.command --textures 3` for the low
   Windows driver workarounds for it.
 - larp normally refuses a GPU without D3D12 *enhanced barriers*. On a Mac it goes on if the
   translation layer has the needed interfaces (`LARP_ENHANCED_BARRIERS=assume`).
-- **MacBook Neo settings built in** (`MAC_DEFAULTS` in `crates/larp-game/src/settings.rs`):
-  1280x720 output rendered at half size (640x360), a **30 fps cap**, textures 2 levels down, and
-  about 60 of the title's own quality settings turned down: shadows, lighting, reflections,
-  volumetrics, water, ray-traced shadows and BVH quality, detail distance (fewer draw calls,
-  which every translation layer pays for on the CPU), grass, trees, particles and texture
-  streaming. They apply wherever `settings.ini` says `default`; F10 or the file overrides any
-  of them. The log lists them on a `settings       Mac defaults` line.
+- **30 fps cap by default** (`MAC_DEFAULTS` in `crates/larp-game/src/settings.rs`): the
+  title's own console rate. The picture, effects and sound stay the title's own settings.
+  `settings.ini` or F10 overrides it.
+- **Hot pages** (`LARP_WATCH_HOT`, on by default): memory the title rewrites every frame is no
+  longer re-armed for write tracking each time. Under Wine every re-armed 4 KiB page costs a
+  memory fault on the title's next write to it, which on a Mac goes through a Mach exception
+  under Rosetta; a page written again within 100 ms of its re-arming stays unarmed for a second
+  and is simply copied at each refresh. No write can be missed this way. `LARP_WATCH_HOT=0`
+  turns it off, a number sets the window in milliseconds.
 - **Even frame pacing** on by default: a frame starts one interval (33.3 ms) after the last,
   never early to catch up after a slow one, so a near-miss does not show as 45 ms / 21 ms
   judder. `LARP_EVEN_PACING=0` turns it off.

@@ -16,11 +16,14 @@ Branch: `claude/intelligent-goodall-9g1pou`. Nothing here has run on a Mac yet.
   `MAC_DEFAULTS`.
 
 ## Done (performance pass for the 8 GB MacBook Neo)
-- `larp-game/settings.rs` `MAC_DEFAULTS`: 1280x720 at 1/2 render scale, 30 fps cap, textures 2
-  down, ~60 of the title's quality fields low/off (shadows, GI, reflections, volumetrics, water,
-  RT shadows + BVH quality, lod_scale 0.5, grass_lod 0.25, texture streaming). Applied in
-  `larp-hle/settings.rs` `load` where the file says `default` and `mac_defaults()` is on; logged.
-  Tests: every entry is a valid choice; 30 fps at 720p.
+- `larp-game/settings.rs` `MAC_DEFAULTS`: only `frame_rate = 30` (the owner wants the picture,
+  effects and sound at the title's own settings; an earlier pass that lowered ~60 of them was
+  taken back). Applied in `larp-hle/settings.rs` `load` where the file says `default`.
+- `larp-gpu/watch.rs` hot pages (`LARP_WATCH_HOT`, default 100 ms on Mac): a 64 KiB page found
+  written within the window of its re-arming is not re-armed for 1 s (write watch: GetWriteWatch
+  without reset + ResetWriteWatch on the other written runs; guards: the block is left open,
+  never in `clean`). Unit tests in `hot_tests`. Measure: fault counts / `guards` time on the
+  frame line with and without `LARP_WATCH_HOT=0`.
 - `larp-gpu/frame.rs`: even pacing defaults on under `mac_defaults()`.
 - `larp-gpu/pipeline/blobs.rs`: on macOS the blob folder is `blobs-mac-<fnv(wine version,
   darwin release)>`; `VKD3D_CONFIG` is not touched on macOS.
@@ -28,9 +31,6 @@ Branch: `claude/intelligent-goodall-9g1pou`. Nothing here has run on a Mac yet.
   An older `data/7952987A/settings.ini` with `frame_rate = 60` still wins: delete that line.
 
 ## Looked at, not changed (needs a Mac to measure)
-- Write watching under Wine (`larp-gpu/watch.rs`): Wine emulates `GetWriteWatch` with page
-  protection and faults; under Rosetta on macOS each fault is expensive. Likely the biggest CPU
-  cost of the layer on the Neo. Measure first (frame line, `LARP_CARD_TIMES=1`).
 - Card-side copies of big title buffers (`shadow.rs` `card_for`) double their memory on unified
   memory with no bus to save; but the card path finds shader writes the host path misses
   (missing walls), so not turned off.
