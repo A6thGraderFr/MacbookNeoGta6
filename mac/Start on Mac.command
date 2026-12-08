@@ -125,7 +125,6 @@ if [ ! -f "$SETTINGS" ]; then
   cat > "$SETTINGS" <<'INI'
 ; Written by the Mac launcher for a low-memory Mac. F10 in game changes these.
 [picture]
-frame_rate = 60
 upscaler = off
 scaling_mode = 1/2
 texture_detail = 2
@@ -144,7 +143,6 @@ export LARP_MAC_DEFAULTS=1
 export LARP_ENHANCED_BARRIERS=assume
 export LARP_TEXTURE_DETAIL="$TEXTURES"
 export LARP_FRAME_GENERATION=0
-export LARP_FRAME_RATE=60   # cap raised from 30: no visual change, frames go higher if the Mac can
 export LARP_HOST_MAX_WAVE=32
 export LARP_PRELOAD_THREADS=4
 export LARP_DSTORAGE_WORKERS=4

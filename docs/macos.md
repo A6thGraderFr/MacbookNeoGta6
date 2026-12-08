@@ -38,9 +38,22 @@ Options (run from Terminal): `./Start\ on\ Mac.command --textures 3` for the low
   Windows driver workarounds for it.
 - larp normally refuses a GPU without D3D12 *enhanced barriers*. On a Mac it goes on if the
   translation layer has the needed interfaces (`LARP_ENHANCED_BARRIERS=assume`).
-- Lower memory use: Series S mode, textures 2 levels down (new 3rd level for the lowest),
-  a small streaming budget, the layer's GPU budget at 3/5 of what the system offers, the
-  title's own upscaler at half resolution, 60 fps cap (was 30), no frame generation.
+- **MacBook Neo settings built in** (`MAC_DEFAULTS` in `crates/larp-game/src/settings.rs`):
+  1280x720 output rendered at half size (640x360), a **30 fps cap**, textures 2 levels down, and
+  about 60 of the title's own quality settings turned down: shadows, lighting, reflections,
+  volumetrics, water, ray-traced shadows and BVH quality, detail distance (fewer draw calls,
+  which every translation layer pays for on the CPU), grass, trees, particles and texture
+  streaming. They apply wherever `settings.ini` says `default`; F10 or the file overrides any
+  of them. The log lists them on a `settings       Mac defaults` line.
+- **Even frame pacing** on by default: a frame starts one interval (33.3 ms) after the last,
+  never early to catch up after a slow one, so a near-miss does not show as 45 ms / 21 ms
+  judder. `LARP_EVEN_PACING=0` turns it off.
+- **Pipeline cache keyed for D3DMetal**: compiled pipelines are kept in
+  `cache/pipelines/blobs-mac-<hash>` (Wine's version and the macOS release), not in a folder
+  named from vkd3d-proton's blob header, which D3DMetal's blobs do not have. A CrossOver or
+  macOS update starts a new folder (one long compile once).
+- Lower memory use: Series S mode, a small streaming budget, the layer's GPU budget at 3/5 of
+  what the system offers, no frame generation.
 - Kept pipelines off (`LARP_KEEP_DRAWN`, `1` turns it back on): less RAM, a short hitch at
   a pipeline's first draw.
 - While the game window is minimized larp skips presenting (D3DMetal can hang there for good)

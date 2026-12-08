@@ -606,3 +606,134 @@ pub const SETTINGS: &[Setting] = &[
     untested("timecycle_quality", "Time-of-day quality", "Quality of the time-of-day effects.", 0x61c, Kind::I32, QUALITY, When::Now),
     untested("manual_mip_bias", "Texture level bias", "Texture level bias added by hand (below 0 sharper, above 0 blurrier).", 0x620, Kind::F32, &[c("-2", -2.0), c("-1", -1.0), c("-0.5", -0.5), c("0", 0.0), c("0.5", 0.5), c("1", 1.0)], When::Now),
 ];
+
+/// The layer's defaults on a Mac (`larp_hle` `platform::mac_defaults`), made for the 8 GB
+/// MacBook Neo (A18 Pro: 2 fast and 4 efficiency cores, a 6-core GPU, memory shared by macOS,
+/// the GPU and the title): `(key, value)` as the settings file writes them. An option the file
+/// leaves at `default` takes its value from here; one the file or the menu (F10) sets, or an
+/// environment variable fixes, keeps that.
+///
+/// The aim is a steady 30 frames a second, the title's own rate on the console, which has about
+/// twice the Neo's GPU and 10 GB of memory. So the output is 1280x720 at half that render size,
+/// and the title's own quality settings are turned down where they cost GPU time, memory
+/// (macOS swapping is the worst stutter on 8 GB), or draw calls (each one is the title's,
+/// translated by the layer, then by D3DMetal into Metal, on the CPU, under Rosetta). The
+/// title's options here are of [`Page::Untested`]: read by the title, their effect on this host
+/// not measured. Values that would only cost picture without saving a known cost are left out
+/// (TAA, which the half render size needs; damage models; variable-rate shading, which the
+/// host may not have).
+pub const MAC_DEFAULTS: &[(&str, &str)] = &[
+    // The picture: 1280x720 out, 640x360 rendered, the title's own upscaler and TAA.
+    ("resolution", "1280x720"),
+    ("scaling_mode", "1/2"),
+    ("upscaler", "off"),
+    // A cap above 30 heats the fanless Mac up until it clocks down, and frames then come
+    // unevenly; 30 kept is smoother than 30 to 45.
+    ("frame_rate", "30"),
+    ("texture_detail", "2 levels down"),
+    ("frame_generation", "off"),
+    ("motion_blur", "off"),
+    // Shadows and lighting (GPU).
+    ("directional_shadow_quality", "low"),
+    ("local_shadow_quality", "low"),
+    ("shadow_soft_shadows", "low"),
+    ("shadow_alpha_shadow_quality", "low"),
+    ("shadow_alpha_tinted_shadows", "off"),
+    ("shadow_grass_shadows", "low"),
+    ("shadow_particle_shadows", "off"),
+    ("directional_screen_space_shadow_quality", "0"),
+    ("world_height_shadow_quality", "1"),
+    ("global_illumination_quality", "low"),
+    ("lighting_quality", "low"),
+    ("reflection_quality", "low"),
+    ("mirror_quality", "low"),
+    ("ssro_sample_count", "1"),
+    ("subsurface_scatter_quality", "low"),
+    ("alpha_transmission", "low"),
+    ("volumetrics_quality", "low"),
+    ("volumetrics_lighting_quality", "low"),
+    ("volumetrics_raymarch_resolution_unclamped", "off"),
+    ("lens_flares_screen_res_div_exponent", "2"),
+    // Ray tracing: fewer structures for the layer to translate and the GPU to build.
+    ("bvh_quality", "low"),
+    ("rt_directional_shadows", "low"),
+    ("rt_local_shadows", "low"),
+    ("rt_lod_light_shadows", "off"),
+    ("rt_dynamic_shadows", "off"),
+    // Water.
+    ("water_quality", "low"),
+    ("water_lighting_quality", "low"),
+    ("water_simulation_quality", "low"),
+    ("water_surface_wave_sim_quality", "low"),
+    ("water_tessellation_quality", "low"),
+    ("water_reflection_res_x", "256"),
+    ("water_reflection_res_y", "128"),
+    ("water_reflection_ssr", "off"),
+    // Detail distance and geometry: fewer draw calls, the CPU cost of every layer below.
+    ("lod_scale", "0.5"),
+    ("grass_lod", "0.25"),
+    ("tessellation", "low"),
+    ("tree_quality", "low"),
+    ("tree_tessellation_enabled", "off"),
+    ("imposter_quality", "low"),
+    ("vehicle_hd_count", "1"),
+    ("particle_quality", "low"),
+    ("decal_quality", "low"),
+    ("deepsurface_quality", "low"),
+    ("pom_quality", "low"),
+    ("fur_display_quality", "low"),
+    ("hair_simulation_quality", "low"),
+    ("hair_gpu_memory_budget", "low"),
+    ("map_msaa", "off"),
+    // Textures: less memory, so that macOS does not swap.
+    ("texture_streaming_quality", "low"),
+    ("tex_lod_scale_global", "0.5"),
+    ("decoration_resolution_shift", "2"),
+    ("ped_max_texture_quality", "low"),
+    ("ped_prop_max_texture_quality", "low"),
+    ("vehicle_max_texture_quality", "low"),
+    ("weapon_max_texture_quality", "low"),
+];
+
+/// The choice of `s` whose text is `value` (any case), or whose number it is, as the settings
+/// file is read.
+pub fn choice_of(s: &Setting, value: &str) -> Option<usize> {
+    s.choices.iter().position(|c| c.text.eq_ignore_ascii_case(value)).or_else(|| {
+        let n = value.parse::<f64>().ok()?;
+        s.choices.iter().position(|c| (c.value - n).abs() < 1e-4)
+    })
+}
+
+/// [`MAC_DEFAULTS`]' choice for `s`, if it has one.
+pub fn mac_default(s: &Setting) -> Option<usize> {
+    let (_, value) = MAC_DEFAULTS.iter().find(|(key, _)| *key == s.key)?;
+    choice_of(s, value)
+}
+
+#[cfg(test)]
+mod mac_defaults_tests {
+    use super::*;
+
+    #[test]
+    fn every_mac_default_is_an_option_and_one_of_its_values() {
+        for (key, value) in MAC_DEFAULTS {
+            let s = SETTINGS.iter().find(|s| s.key == *key).unwrap_or_else(|| panic!("no option `{key}`"));
+            assert!(choice_of(s, value).is_some(), "`{value}` is not a value of {key}");
+            assert_eq!(MAC_DEFAULTS.iter().filter(|(k, _)| k == key).count(), 1, "{key} twice");
+        }
+    }
+
+    #[test]
+    fn the_mac_aims_at_30_at_720p() {
+        let text = |key: &str| {
+            let s = SETTINGS.iter().find(|s| s.key == key).unwrap();
+            s.choices[mac_default(s).unwrap()].text
+        };
+        assert_eq!(text("frame_rate"), "30");
+        assert_eq!(text("resolution"), "1280x720");
+        assert_eq!(text("scaling_mode"), "1/2");
+        assert_eq!(text("texture_detail"), "2 levels down");
+        // Left to the title: the half render size needs its TAA.
+        assert!(SETTINGS.iter().find(|s| s.key == "taa").and_then(mac_default).is_none());
+    }
+}

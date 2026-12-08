@@ -12,9 +12,30 @@ Branch: `claude/intelligent-goodall-9g1pou`. Nothing here has run on a Mac yet.
 - `larp-hle/settings.rs`, `larp-game/settings.rs`: "3 levels down"; Mac default 2.
 - `pipeline/make.rs`: AMD leave-outs via `is_amd()`; `LARP_KEEP_DRAWN` off on Mac.
 - `mac/Start on Mac.command`, `.github/workflows/mac-kit.yml`, `docs/macos.md`, README.
-- Frame cap raised from 30 to 60 in the launcher (`LARP_FRAME_RATE=60` plus `settings.ini`).
-  No visual change; it only matters if the Mac beats 30 fps. An older `settings.ini` with 30
-  is overridden by the env var.
+- (Superseded below) The launcher once forced a 60 fps cap; the cap is 30 again, from
+  `MAC_DEFAULTS`.
+
+## Done (performance pass for the 8 GB MacBook Neo)
+- `larp-game/settings.rs` `MAC_DEFAULTS`: 1280x720 at 1/2 render scale, 30 fps cap, textures 2
+  down, ~60 of the title's quality fields low/off (shadows, GI, reflections, volumetrics, water,
+  RT shadows + BVH quality, lod_scale 0.5, grass_lod 0.25, texture streaming). Applied in
+  `larp-hle/settings.rs` `load` where the file says `default` and `mac_defaults()` is on; logged.
+  Tests: every entry is a valid choice; 30 fps at 720p.
+- `larp-gpu/frame.rs`: even pacing defaults on under `mac_defaults()`.
+- `larp-gpu/pipeline/blobs.rs`: on macOS the blob folder is `blobs-mac-<fnv(wine version,
+  darwin release)>`; `VKD3D_CONFIG` is not touched on macOS.
+- Launcher: only the two lines forcing 60 fps removed (`LARP_FRAME_RATE=60`, `frame_rate = 60`).
+  An older `data/7952987A/settings.ini` with `frame_rate = 60` still wins: delete that line.
+
+## Looked at, not changed (needs a Mac to measure)
+- Write watching under Wine (`larp-gpu/watch.rs`): Wine emulates `GetWriteWatch` with page
+  protection and faults; under Rosetta on macOS each fault is expensive. Likely the biggest CPU
+  cost of the layer on the Neo. Measure first (frame line, `LARP_CARD_TIMES=1`).
+- Card-side copies of big title buffers (`shadow.rs` `card_for`) double their memory on unified
+  memory with no bus to save; but the card path finds shader writes the host path misses
+  (missing walls), so not turned off.
+- `LARP_GUARD_HOT`, `LARP_WINE_NO_SPARSE`, `LARP_LOOP_EXIT`, `LARP_JOIN_EDGES` are documented in
+  `docs/environment-variables.md` but do not exist in this fork's code.
 
 ## Verified
 - `cargo check --target x86_64-pc-windows-msvc --workspace --all-targets` passes (no new warnings).
