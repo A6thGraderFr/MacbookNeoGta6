@@ -23,9 +23,9 @@
 //! that fails is dropped from the index and decoded again.
 //!
 //! Entries are written by one thread from a queue of at most 256 MiB of
-//! decoded bytes; a result that does not fit is not stored (counted). The
-//! store stops taking entries at `LARP_DSTORAGE_CACHE_GB` of data
-//! (256 by default).
+//! decoded bytes (64 on a Mac); a result that does not fit is not stored
+//! (counted). The store stops taking entries at `LARP_DSTORAGE_CACHE_GB` of
+//! data (256 by default, 24 on a Mac).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -60,6 +60,20 @@ const RECORD_HEAD: usize = 4 + 4 + KEY;
 /// Decoded bytes waiting for the writer.
 const QUEUE_BYTES: u64 = 256 << 20;
 const DEFAULT_CAP_GB: u64 = 256;
+/// On a Mac (`crate::platform::mac_defaults`): the writer's queue, a copy of decoded bytes
+/// held in memory that macOS, the GPU and the title share (8 GB on a MacBook Neo), in bursts
+/// such as a world's load, when memory is tightest. A result that does not fit is decoded
+/// again at its next request, as before it was stored.
+const MAC_QUEUE_BYTES: u64 = 64 << 20;
+/// On a Mac: the store's cap. A Mac's one internal disk holds macOS's swap too, which stops
+/// when the disk is full; 256 GB is all of a MacBook Neo's disk. Most of a session's textures
+/// fit in this; past it they are decoded as they were before the store.
+const MAC_CAP_GB: u64 = 24;
+
+/// The writer's queue in bytes ([`QUEUE_BYTES`], [`MAC_QUEUE_BYTES`]).
+fn queue_bytes() -> u64 {
+    if crate::platform::mac_defaults() { MAC_QUEUE_BYTES } else { QUEUE_BYTES }
+}
 /// Largest thread-local read/write scratch buffer retained between requests.
 const SCRATCH_RETAIN_CAP: usize = 8 << 20;
 /// Payloads up to this size are merged with their record header into one write.
@@ -170,9 +184,14 @@ struct Entry {
 
 static STORE: OnceLock<Store> = OnceLock::new();
 
+/// The cap in GB without `LARP_DSTORAGE_CACHE_GB` ([`DEFAULT_CAP_GB`], [`MAC_CAP_GB`]).
+fn default_cap_gb() -> u64 {
+    if crate::platform::mac_defaults() { MAC_CAP_GB } else { DEFAULT_CAP_GB }
+}
+
 fn parse_cap_bytes(raw: Option<&str>) -> u64 {
     raw.and_then(|v| v.trim().parse::<u64>().ok())
-        .unwrap_or(DEFAULT_CAP_GB)
+        .unwrap_or_else(default_cap_gb)
         .saturating_mul(1 << 30)
 }
 
@@ -734,7 +753,7 @@ impl Wanted<'_> {
             return None;
         }
         let n = bytes.len() as u64;
-        if PENDING.fetch_add(n, Relaxed) + n > QUEUE_BYTES {
+        if PENDING.fetch_add(n, Relaxed) + n > queue_bytes() {
             PENDING.fetch_sub(n, Relaxed);
             DROPPED.fetch_add(1, Relaxed);
             return None;
@@ -896,10 +915,10 @@ mod tests {
 
     #[test]
     fn cap_parsing_saturates_without_overflow() {
-        assert_eq!(parse_cap_bytes(None), DEFAULT_CAP_GB << 30);
+        assert_eq!(parse_cap_bytes(None), default_cap_gb() << 30);
         assert_eq!(parse_cap_bytes(Some("0")), 0);
         assert_eq!(parse_cap_bytes(Some(" 64 ")), 64 << 30);
-        assert_eq!(parse_cap_bytes(Some("not-a-number")), DEFAULT_CAP_GB << 30);
+        assert_eq!(parse_cap_bytes(Some("not-a-number")), default_cap_gb() << 30);
         assert_eq!(parse_cap_bytes(Some("18446744073709551615")), u64::MAX);
     }
 

@@ -47,6 +47,13 @@ Options (run from Terminal): `./Start\ on\ Mac.command --textures 3` for the low
   under Rosetta; a page written again within 100 ms of its re-arming stays unarmed for a second
   and is simply copied at each refresh. No write can be missed this way. `LARP_WATCH_HOT=0`
   turns it off, a number sets the window in milliseconds.
+- **Streaming beside the title**: the DirectStorage workers that read, inflate and unpack the
+  title's assets run below the title's threads, and two fewer than the cores (4 on a MacBook
+  Neo), so streaming while driving does not take a frame thread's turn. `LARP_DSTORAGE_WORKERS`
+  still sets the count.
+- **Decoded-texture store sized for a Mac**: at most 24 GB on disk (was 256 GB, more than a
+  MacBook Neo's whole disk, which macOS's swap needs room on), and 64 MB of decoded bytes queued
+  in memory for its writer (was 256 MB). `LARP_DSTORAGE_CACHE_GB` still sets the cap.
 - **Even frame pacing** on by default: a frame starts one interval (33.3 ms) after the last,
   never early to catch up after a slow one, so a near-miss does not show as 45 ms / 21 ms
   judder. `LARP_EVEN_PACING=0` turns it off.

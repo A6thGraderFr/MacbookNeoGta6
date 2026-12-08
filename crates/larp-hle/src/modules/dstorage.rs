@@ -446,7 +446,9 @@ fn scheduler() -> Option<&'static Scheduler> {
         })
         .as_ref()?;
     STARTED.call_once(|| {
-        let default_workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let mac = crate::platform::mac_defaults();
+        let default_workers = default_workers(logical, mac);
         let workers = std::env::var("LARP_DSTORAGE_WORKERS")
             .or_else(|_| std::env::var("DARNER_DSTORAGE_WORKERS"))
             .ok()
@@ -457,15 +459,45 @@ fn scheduler() -> Option<&'static Scheduler> {
             .filter(|i| {
                 std::thread::Builder::new()
                     .name(format!("dstorage {i}"))
-                    .spawn(|| work(scheduler))
+                    .spawn(move || {
+                        if mac {
+                            below_title();
+                        }
+                        work(scheduler)
+                    })
                     .is_ok()
             })
             .count();
-        tracing::debug!(workers = started, "dstorage: workers");
+        tracing::info!(
+            workers = started,
+            below_the_title = mac,
+            "dstorage: workers (LARP_DSTORAGE_WORKERS sets how many)"
+        );
         #[cfg(feature = "diagnostics")]
         larp_gpu::on_report(stats::report);
     });
     Some(scheduler)
+}
+
+/// The workers without `LARP_DSTORAGE_WORKERS`: one per logical processor; on a Mac
+/// (`crate::platform::mac_defaults`) two fewer, at least two. A MacBook Neo has six cores
+/// (two fast, four efficiency) under Rosetta for a title made for seven console cores of its
+/// own: six workers inflating and unpacking while the world streams took the cores its frame
+/// threads were waiting for.
+fn default_workers(logical: usize, mac: bool) -> usize {
+    if mac { logical.saturating_sub(2).max(2) } else { logical }
+}
+
+/// On a Mac, a worker runs below the title's threads, as the pipeline workers do
+/// (`larp_gpu::pipeline`): a request the title waits for still runs whenever its threads
+/// wait, and streaming meanwhile does not take a frame thread's turn. Wine passes thread
+/// priorities on to macOS's scheduler.
+fn below_title() {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+    // SAFETY: a plain call on this thread's own pseudo handle.
+    unsafe {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
 }
 
 impl Scheduler {
@@ -1333,5 +1365,22 @@ mod queue_tests {
         assert!(!destination_in_flight(at, 32));
         release(a);
         release(b);
+    }
+}
+
+#[cfg(test)]
+mod worker_tests {
+    use super::default_workers;
+
+    #[test]
+    fn a_mac_leaves_two_cores_to_the_title() {
+        // MacBook Neo: 2 fast + 4 efficiency cores.
+        assert_eq!(default_workers(6, true), 4);
+        assert_eq!(default_workers(8, true), 6);
+        assert_eq!(default_workers(3, true), 2);
+        assert_eq!(default_workers(1, true), 2);
+        // A PC: one per logical processor, as before.
+        assert_eq!(default_workers(6, false), 6);
+        assert_eq!(default_workers(32, false), 32);
     }
 }

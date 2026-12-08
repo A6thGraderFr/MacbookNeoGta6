@@ -39,6 +39,8 @@ Full guide, log reading and troubleshooting: **[docs/macos.md](docs/macos.md)**.
 | 30 fps cap by default on Mac (picture and effects untouched) | The console's own rate; steadier on a fanless Mac |
 | **Hot pages**: memory rewritten every frame is not re-armed for write tracking | Each re-arm costs a fault per 4 KiB page under Wine + Rosetta |
 | Even frame pacing on by default on Mac | No 45/21 ms judder when a frame just misses |
+| Asset streaming workers below the title's priority, cores − 2 | Streaming does not steal the frame threads' CPU |
+| Decoded-texture store: 24 GB cap, 64 MB write queue on Mac | 256 GB / 256 MB defaults do not fit a MacBook Neo |
 | Pipeline cache folder keyed by Wine + macOS, not vkd3d-proton's blob header | D3DMetal's blobs have no such header; compiled shaders are reused between runs |
 | `mac/Start on Mac.command` + **Mac kit** workflow | One-click start; a Windows build without a Windows PC |
 

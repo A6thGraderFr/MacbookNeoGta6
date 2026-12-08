@@ -24,6 +24,11 @@ Branch: `claude/intelligent-goodall-9g1pou`. Nothing here has run on a Mac yet.
   without reset + ResetWriteWatch on the other written runs; guards: the block is left open,
   never in `clean`). Unit tests in `hot_tests`. Measure: fault counts / `guards` time on the
   frame line with and without `LARP_WATCH_HOT=0`.
+- `larp-hle/modules/dstorage.rs`: on Mac, workers default to cores − 2 (min 2) and run at
+  below-normal priority (test `worker_tests`). `dstorage/store.rs`: on Mac the cap defaults to
+  24 GB and the writer's queue to 64 MiB.
+- BCPack decoder looked at: allocations per call are small next to the rANS work; not changed
+  without test vectors (bit-exactness).
 - `larp-gpu/frame.rs`: even pacing defaults on under `mac_defaults()`.
 - `larp-gpu/pipeline/blobs.rs`: on macOS the blob folder is `blobs-mac-<fnv(wine version,
   darwin release)>`; `VKD3D_CONFIG` is not touched on macOS.
