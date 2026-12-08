@@ -52,7 +52,7 @@ pub enum Target {
     /// What generates them (`larp_gpu::dlssfg`): 1 DLSS, 2 FSR.
     FrameGenerator,
     /// The levels below the title's choice every streamed texture is asked
-    /// for (`larp_gpu::cardmem` `ask_texture_drop`): 0 to 2.
+    /// for (`larp_gpu::cardmem` `ask_texture_drop`): 0 to 3.
     TextureDetail,
     /// The title's first-person view (`larp_hle::firstperson`): 0 off,
     /// 1 on.
@@ -401,9 +401,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "texture_detail",
         page: Page::Picture,
         label: "Texture detail",
-        about: "Streamed textures one or two levels coarser than the title asks for, at every distance: each level down takes about three quarters off the nearest textures' memory on the card. For a card whose memory fills (the VRAM row of the panel, F9).",
+        about: "Streamed textures one to three levels coarser than the title asks for (three: every streamed texture at its coarsest, for an 8 GB Mac), at every distance: each level down takes about three quarters off the nearest textures' memory on the card. For a card whose memory fills (the VRAM row of the panel, F9).",
         target: Target::TextureDetail,
-        choices: &[c("full", 0.0), c("1 level down", 1.0), c("2 levels down", 2.0)],
+        choices: &[c("full", 0.0), c("1 level down", 1.0), c("2 levels down", 2.0), c("3 levels down", 3.0)],
         when: When::Now,
         env: Some("LARP_TEXTURE_DETAIL"),
     },

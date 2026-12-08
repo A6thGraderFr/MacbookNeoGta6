@@ -2209,7 +2209,20 @@ fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<()> {
             &format!("CheckFeatureSupport(D3D12_OPTIONS12) failed, so enhanced barriers could not be queried: {e}"),
         ));
     }
-    if !options.EnhancedBarriersSupported.as_bool() {
+    // `LARP_ENHANCED_BARRIERS=assume` (the default on a Mac, `crate::platform::mac_defaults`):
+    // a translation layer (D3DMetal) may have the interfaces below and leave the bit off;
+    // go on if it has them. Unsupported: the picture may break, the run may still go.
+    let assume = match std::env::var("LARP_ENHANCED_BARRIERS").as_deref().map(str::trim) {
+        Ok("assume" | "1") => true,
+        Ok("require" | "0") => false,
+        _ => crate::platform::mac_defaults(),
+    };
+    if !options.EnhancedBarriersSupported.as_bool() && assume {
+        tracing::warn!(
+            "host device: the adapter reports no enhanced barriers; going on anyway (LARP_ENHANCED_BARRIERS=assume, \
+             the default on a Mac; =require refuses such an adapter)"
+        );
+    } else if !options.EnhancedBarriersSupported.as_bool() {
         return Err(windows::core::Error::new(
             DXGI_ERROR_UNSUPPORTED,
             "the adapter reports D3D12_OPTIONS12.EnhancedBarriersSupported = false, which the layer requires",
