@@ -1705,13 +1705,15 @@ pub(crate) fn memory_line() {
          {free} free for reuse), {ownerless} of them views without a resource (at most {cap}, LARP_OWNERLESS_VIEWS)",
         (room * entry_bytes) >> 20,
     );
-    let [containers, container_bytes, translations, translation_bytes, stored] = crate::pipeline::kept();
+    let [containers, container_bytes, translations, translation_bytes, stored, mapped] = crate::pipeline::kept();
     tracing::info!(
         "  shaders kept for the run: {containers} containers {} MB ({} MB of them pages of the stored file, which the \
-         system can let go), {translations} translations {} MB",
+         system can let go), {translations} translations {} MB ({} MB of them pages of the shader cache's files, \
+         likewise)",
         container_bytes >> 20,
         stored >> 20,
         translation_bytes >> 20,
+        mapped >> 20,
     );
 }
 

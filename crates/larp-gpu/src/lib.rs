@@ -103,6 +103,7 @@ pub mod shader_cache;
 mod shader_manifest;
 pub mod shader_replace;
 pub mod sharpen;
+mod mapped;
 mod memory;
 mod shadow;
 mod safecopy;

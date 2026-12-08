@@ -94,6 +94,13 @@ in `logs/check-copies.log`).
   copied into memory. macOS can drop those pages and read them again when it is short of RAM,
   where copies could only be compressed or swapped. The start no longer holds the file twice,
   and the list of new shaders waiting to be saved holds the shaders, not another copy of each.
+- **Translated shaders from disk** (`LARP_SHADER_CACHE_MAP`, on by default, every OS): the
+  translated code (DXIL) of every shader the run uses was held in memory for the whole run. It
+  is now read straight from that shader's file in the shader cache (its `shaders` folder), mapped
+  read-only, the same way as the containers above. A pipeline made with the shader reads the
+  pages; otherwise nothing touches them, and macOS drops them for free when it is short of
+  RAM. The memory line says how many MB of translations are such pages. `=0` reads them into
+  memory as before.
 - Lower memory use: Series S mode, a small streaming budget, the layer's GPU budget at 3/5 of
   what the system offers, no frame generation.
 - Kept pipelines off (`LARP_KEEP_DRAWN`, `1` turns it back on): less RAM, a short hitch at

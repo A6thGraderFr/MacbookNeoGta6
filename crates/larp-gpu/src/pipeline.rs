@@ -79,16 +79,18 @@ impl std::fmt::Debug for Shader {
 static SHADERS: Mutex<Option<HashMap<[u8; 32], Arc<Shader>>>> = Mutex::new(None);
 
 /// For the memory lines: containers kept and their bytes, translations
-/// kept and the bytes of their host code, and of the containers' bytes
-/// those that are pages of the run's mapping of the stored containers. None
-/// of them is ever let go.
-static KEPT: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+/// kept and the bytes of their host code, of the containers' bytes those
+/// that are pages of the run's mapping of the stored containers, and of the
+/// translations' bytes those that are pages of their cache entries
+/// (`crate::shader_cache` `Entry`). None of them is ever let go.
+static KEPT: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
 
 /// What the shader table keeps: containers and their bytes, translations
-/// and their bytes, and the containers' bytes that are pages of the stored
-/// file's mapping (the system lets those go and reads them again as it
+/// and their bytes, the containers' bytes that are pages of the stored
+/// file's mapping, and the translations' bytes that are pages of their
+/// cache entries (the system lets those go and reads them again as it
 /// needs; the rest is the process's own memory).
-pub(crate) fn kept() -> [u64; 5] {
+pub(crate) fn kept() -> [u64; 6] {
     KEPT.each_ref().map(|k| k.load(std::sync::atomic::Ordering::Relaxed))
 }
 
@@ -227,6 +229,9 @@ impl Shader {
                     }
                     KEPT[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     KEPT[3].fetch_add(t.host.dxil.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                    if let std::borrow::Cow::Borrowed(mapped) = t.host.dxil {
+                        KEPT[5].fetch_add(mapped.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                    }
                 }
                 match &done {
                     Ok(t) => tracing::trace!(

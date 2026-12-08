@@ -1,6 +1,8 @@
 # Handoff: Mac port state (December 2026)
 
-Everything is on `main`. Nothing here has run on a Mac yet.
+Everything up to PR 5 is on `main`; the translated-shader memory change (below, "Done (RAM:
+translated shaders...)") is on `claude/intelligent-goodall-9g1pou` until it is merged.
+Nothing here has run on a Mac yet.
 
 ## Status in plain words (8 December 2026)
 - **Where the code is:** all work is in `main`. PRs 1, 2, 4 and 5 came from
@@ -16,6 +18,11 @@ Everything is on `main`. Nothing here has run on a Mac yet.
   Whisky every such read froze the whole game (thousands a frame); on newer CrossOver it
   still saves a system call per copy, and every write-back skips a wineserver request.
   Run `Start on Mac.command --check-copies` first on the Mac: it tests this under your Wine.
+- **Latest RAM change (after PR 5):** translated shaders are no longer copied into RAM for the
+  whole run. Their code is read from the shader cache's files, mapped read-only, so macOS can
+  drop those pages when memory is short instead of swapping (`LARP_SHADER_CACHE_MAP`). How
+  many MB that is shows in the once-a-minute memory line (`... translations N MB (M MB of them
+  pages of the shader cache's files ...)`).
 - **What it does for speed, with no visual change:** steadier frame pacing, precise short
   waits under Wine, the game's busy-waits rest instead of holding a fast core, write
   tracking skips pages the game rewrites every frame, asset streaming runs below the game's
@@ -127,6 +134,26 @@ Everything is on `main`. Nothing here has run on a Mac yet.
   `ReadProcessMemory` / `NtWriteVirtualMemory` against the copy. Built by the Mac kit
   workflow into `bin/`; `Start on Mac.command --check-copies` runs it under the kit's Wine.
 
+## Done (RAM: translated shaders as pages of the shader cache's files)
+- Every shader the run translates is kept for the run (`pipeline.rs` `Shader::translated`,
+  a `OnceLock` per shader), and with it its DXIL: read from the shader cache entry into a
+  `Vec`, memory of the process's own for the whole run, though only a pipeline's making
+  reads it. The title has thousands of programs (2,677 compute programs alone).
+- `larp-shader` `HostShader::dxil` is now `Cow<'static, [u8]>`. `shader_cache.rs` `Entry`:
+  an entry is mapped read-only (`crate::mapped::read_only`, the helper the stored containers
+  already used, moved out of `pipeline/created.rs`) and decoded with `decode_with`, which keeps
+  the code as a slice of the mapping (offset 12 of the entry); the rest of the entry (bindings,
+  samplers) is still decoded into small vectors. A view is never unmapped once it decodes
+  (the translation lives as long as the process); one that does not decode is unmapped before
+  the entry is removed. A miss writes the entry and maps it the same way, so first runs gain
+  too. Replaced shaders (`shader_replace`) and runs with no cache keep owned code.
+- Counted: `pipeline::kept()[5]`, shown in the memory line and the diagnostics memory line.
+- `LARP_SHADER_CACHE_MAP=0` (or `off`) reads entries into memory as before. Mapping that
+  fails falls back to a read (said once).
+- The shader cache keys on the translator's sources while `translation-manifest.txt` is stale
+  (it already was on `main`), so this change translates every shader once more on a machine
+  that has a cache from an older build. The owner has not run the game yet: no cost there.
+
 ## Bug scan (8 December, after PR 4)
 - Read this fork's own Mac code: precise naps (`platform::nap`), resting busy-waits
   (`framewaits`), hot pages (`watch::Hot`), reused streaming buffers (`dstorage::Scratch`:
@@ -148,7 +175,8 @@ Everything is on `main`. Nothing here has run on a Mac yet.
   whole (title memory and host texture; streamed mips go straight to the host texture).
 - Shader containers and translations are kept for the run (`pipeline.rs` `KEPT`; at info in
   the once-a-minute memory line). Containers stored by earlier runs are now pages of the
-  mapped `created-shaders.bin`; translations are still the process's own memory.
+  mapped `created-shaders.bin`; translations' code is now pages of the shader cache's files
+  (above), the small rest of each translation the process's own memory.
 - Not changed: the window grid (a 256 KiB grid tripled copying per frame), the snapshot pool
   size and card copies (both trade RAM for CPU time; the memory line shows which is larger).
 
@@ -183,7 +211,18 @@ Everything is on `main`. Nothing here has run on a Mac yet.
   9.0 installs in this container but aborts in its own loader (`free(): invalid pointer`)
   before any Windows code runs. Nothing of PR 5 has run under Wine yet.
 
+- RAM change (translated shaders): `cargo check` of the workspace (all targets) and of
+  `larp-gpu --features diagnostics --tests` pass with only the old warnings; clippy adds
+  nothing on the changed lines. A scratch test on Linux runs the new `decode_with` against
+  `encode`: the code decodes as a slice at offset 12 of the entry, equal to the original, and
+  an entry one byte short or long is refused without the code being kept. `larp-shader` unit
+  tests pass on Linux. Not run under Wine or on a Mac.
+
 ## Unverified assumptions
+- RAM change: that Wine maps a read-only view of a regular file with `mmap` on macOS (it does
+  in upstream `map_file_into_view`; the stored containers rely on the same), so the pages are
+  the file's and macOS can drop them; that thousands of small views (one per translation,
+  64 KiB of address space each) cost nothing worth measuring. Read the memory line.
 - PR 5: that CrossOver's and Apple's Wine builds keep upstream's `NtReadVirtualMemory` and
   `server/mach.c` (they are patched forks); that Rosetta reports the exact `rep movsb`
   address on a fault (upstream's in-place reads already rely on it on a Mac).
@@ -205,7 +244,8 @@ Everything is on `main`. Nothing here has run on a Mac yet.
 1. Run the Mac kit workflow; fix the Windows build if it fails.
 2. On the Mac: `Start on Mac.command --check-copies` (all PASS expected; the timing line says
    what Wine's own copy costs there), then the first run: read the `host device:` lines
-   (adapter, barriers, mesh shaders, wave lanes) and the once-a-minute copy line.
+   (adapter, barriers, mesh shaders, wave lanes), the once-a-minute copy line, and the memory
+   line's `translations ... MB (... MB of them pages of the shader cache's files)`.
 3. If D3DMetal lacks the enhanced-barrier interfaces: a legacy `ResourceBarrier` fallback in
    `crates/larp-gpu/src/barriers.rs` (layouts map to states; buffers need state tracking).
 4. Compact always-on FPS counter (was started then dropped): reuse the sampler in

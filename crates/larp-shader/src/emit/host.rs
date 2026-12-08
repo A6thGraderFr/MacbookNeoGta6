@@ -577,7 +577,7 @@ fn stub(pixel: bool, outputs: Vec<SigElement>) -> HostShader {
         } else {
             crate::native::HwStage::Vs
         },
-        dxil: s.finish(),
+        dxil: s.finish().into(),
         user_data: Vec::new(),
         samplers: Vec::new(),
         static_samplers: Vec::new(),
