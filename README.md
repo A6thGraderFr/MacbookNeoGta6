@@ -1,9 +1,34 @@
-# MacbookNeoGta6 🍎
+<div align="center">
 
-**An experimental attempt to run larp on an Apple silicon Mac**, aimed at the
-8 GB **MacBook Neo** (A18 Pro). larp is a compatibility layer that runs Xbox Series
-titles on Windows from files you supply; this fork jerry-rigs it to start under
-Wine + Apple's D3DMetal on macOS, with settings cut down for a small Mac.
+# 🍎 MacbookNeoGta6
+
+**larp on an Apple silicon Mac, aimed at the 8 GB MacBook Neo (A18 Pro)**
+
+[![Native port](https://github.com/A6thGraderFr/MacbookNeoGta6/actions/workflows/native.yml/badge.svg)](https://github.com/A6thGraderFr/MacbookNeoGta6/actions/workflows/native.yml)
+[![Mac kit](https://github.com/A6thGraderFr/MacbookNeoGta6/actions/workflows/mac-kit.yml/badge.svg)](https://github.com/A6thGraderFr/MacbookNeoGta6/actions/workflows/mac-kit.yml)
+![macOS 15.4+](https://img.shields.io/badge/macOS-15.4%2B-black?logo=apple)
+![Apple silicon](https://img.shields.io/badge/Apple%20silicon-Rosetta%202-555?logo=apple)
+![Rust](https://img.shields.io/badge/Rust-larp--native-orange?logo=rust)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
+
+Mac port by **[A6thGraderFr](https://github.com/A6thGraderFr)**
+
+[Quick start](#-quick-start-mac) · [What changes](#-what-this-fork-changes) ·
+[No Wine](#-running-without-wine-in-progress) · [Handoff](HANDOFF.md) · [Credits](#-credits-and-license)
+
+</div>
+
+---
+
+larp is a compatibility layer that runs Xbox Series titles on Windows from files you supply.
+This fork makes it start under **Wine + Apple's D3DMetal** on macOS, with settings cut down
+for a small Mac, and is building a **native macOS runtime with no Wine at all**.
+
+| | State |
+|---|---|
+| 🍷 **On Wine** (free Game Porting Toolkit or CrossOver) | Built and packaged as the Mac kit; **not yet run on a Mac** |
+| 🦀 **Without Wine** (`crates/larp-native`) | Windows memory, executables, threads, exceptions and the game's C runtime done and tested; **the game does not run this way yet** |
+| 🪟 **On Windows** | Behaves like upstream larp-amd |
 
 > ⚠️ **Status: untested on real hardware.** It compiles and the launcher is written, but
 > nobody has run it on a Mac yet. Expect crashes. Playable frame rates are not expected:
@@ -16,7 +41,7 @@ affiliated with or endorsed by any game developer or publisher.
 
 ---
 
-## Quick start (Mac)
+## 🚀 Quick start (Mac)
 
 1. **No CrossOver needed.** You need **macOS 15.4+**, Rosetta 2 and a Wine with Apple's
    D3DMetal. The free one: Apple's Game Porting Toolkit, packaged for Homebrew
@@ -31,9 +56,12 @@ affiliated with or endorsed by any game developer or publisher.
 Full guide, log reading and troubleshooting: **[docs/macos.md](docs/macos.md)**.
 
 Running with no Wine at all is being built, but the game does not run that way yet: see
-**[Running without Wine](#running-without-wine-in-progress)** below.
+**[Running without Wine](#-running-without-wine-in-progress)** below.
 
-## What this fork changes
+## 🛠️ What this fork changes
+
+<details>
+<summary><b>Every change, and why</b> (click to open)</summary>
 
 | Change | Why |
 |---|---|
@@ -63,7 +91,12 @@ Running with no Wine at all is being built, but the game does not run that way y
 | **Game memory copied inside the process** under Wine, not through Windows calls (`LARP_WINE_IN_PLACE`) | Wine 9.0 to 9.10 (CrossOver 24 is 9.0) freezes the whole game for each of thousands of copies a frame on macOS; every Wine sends each write through the wineserver |
 | `mac/Start on Mac.command` + **Mac kit** workflow | One-click start; a Windows build without a Windows PC |
 
-### Mac switches
+</details>
+
+### ⚙️ Mac switches
+
+<details>
+<summary><b>Environment variables with Mac defaults</b> (click to open)</summary>
 
 | Variable | Default on Mac | Meaning |
 |---|---|---|
@@ -79,10 +112,12 @@ Running with no Wine at all is being built, but the game does not run that way y
 | `LARP_SHADER_CODE_FILE` | on | `0` keeps translated shaders' code in RAM again |
 | `LARP_PLACEHOLDERS` | on where the host has them | `0` maps the game's memory without memory placeholders, as on Wine before 9.0 (to try that path anywhere) |
 
+</details>
+
 Every other `LARP_*` switch is in [docs/environment-variables.md](docs/environment-variables.md)
 (written for the Windows builds; some rows describe upstream features).
 
-### Why it needs so much memory
+### 🧠 Why it needs so much memory
 
 The game is a Series S title and plans for 7.6 GB of its own, nearly all of the Mac's 8 GB.
 larp also keeps a second copy of what the GPU reads: textures in the GPU's format, the game's
@@ -95,7 +130,7 @@ directly; the `host device: unified memory` log line says whether D3DMetal allow
 
 ---
 
-## Running without Wine (in progress)
+## 🦀 Running without Wine (in progress)
 
 The long-term plan is to drop Wine and run larp as a real macOS program (Rosetta still runs
 its x86-64 code, and the game's). The bottom layer, the parts of Windows that larp and the
@@ -118,7 +153,8 @@ The **Native port** workflow (`.github/workflows/native.yml`) runs its 66 tests 
 an Apple silicon Mac as an x86-64 program under Rosetta. The 42 from before the C runtime pass
 on both; its first Mac runs found three things macOS does differently (shared memory flags,
 copy-on-write views of shared memory, signal-stack sizes), all fixed. The C runtime's 24 pass
-on Linux; the workflow's run of the commit that added them is their first on a Mac. To run the tests on your own Mac (Rosetta installed:
+on Linux; on the Mac they have not run yet, because GitHub had no Apple silicon runner free for
+that commit in four attempts (a capacity shortage on GitHub's side, not a failed test). To run the tests on your own Mac (Rosetta installed:
 `softwareupdate --install-rosetta --agree-to-license`):
 
 ```bash
@@ -133,12 +169,12 @@ How it works, what is left and the known caveats: **[docs/native-macos.md](docs/
 
 ---
 
-## On Windows?
+## 🪟 On Windows?
 
 Use the upstream **[larp-amd release](https://github.com/iceboerg00/larp-amd/releases/latest)**,
 which this fork is based on. On a PC the Mac changes stay off, so this fork behaves like it.
 
-## Building from source
+## 🏗️ Building from source
 
 Windows 10/11 x64, Rust (`rust-toolchain.toml` picks the version), Visual Studio 2022 C++
 build tools and the Windows SDK (`dxc.exe`):
@@ -155,8 +191,11 @@ every push.
 
 ---
 
-## Credits and license
+## 🙏 Credits and license
 
+- **Mac port: [A6thGraderFr](https://github.com/A6thGraderFr)**, who made this fork: the Mac
+  support under Wine, the free-Wine (no CrossOver) path, the Mac kit, and the no-Wine native
+  runtime in `crates/larp-native`.
 - **[larp-amd](https://github.com/iceboerg00/larp-amd)**, **[larp](https://github.com/larpcity/larp)**
   and the **[gamingwithhomie/larp](https://github.com/gamingwithhomie/larp)** fork, with their contributors.
 - **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and contributors, the base of larp.

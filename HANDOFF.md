@@ -1,8 +1,8 @@
 # Handoff: Mac port state (December 2026)
 
-Everything is on `main`, including the run without CrossOver (the free Game Porting Toolkit
-build's Wine 7.7) and the start of the native port (`crates/larp-native`, no Wine at all).
-Nothing here has run on a Mac yet.
+Mac port by [A6thGraderFr](https://github.com/A6thGraderFr). Everything is on `main`,
+including the run without CrossOver (the free Game Porting Toolkit build's Wine 7.7) and the
+native port (`crates/larp-native`, no Wine at all). Nothing here has run on a Mac yet.
 
 ## Status in plain words (9 December 2026)
 - **No CrossOver needed any more (newest work, branch above):** the free Wine with D3DMetal
@@ -19,10 +19,16 @@ Nothing here has run on a Mac yet.
   started like a Windows process, and now **the title's C runtime** (832 `ucrtbase`/`vcruntime140`
   functions, in Rust; see "Done (native port, layer 2)"). The 42 tests of the first layer pass
   in CI on Linux and on an Apple silicon Mac under Rosetta; with the C runtime's 24, all 66
-  pass on Linux, and CI's run of that commit is their first on a Mac. What remains: C++
+  pass on Linux. **The C runtime has not run on a Mac yet:** for its commit (`b0497c9`) GitHub
+  assigned no Apple silicon runner in four attempts ("not acquired by Runner of type hosted",
+  a capacity notice for macOS arm64), so the macos-rosetta job was cancelled with no step run
+  and the Native port run shows as failed. Re-run it from the Actions tab, or run
+  `cargo test -p larp-native --target x86_64-apple-darwin` on a Mac. What remains: C++
   exceptions and `msvcp140` (if the title imports them), `larp-hle`/`larp-gpu` off the
   `windows` crate, and a Metal back end in place of D3D12. Plan and state:
   [docs/native-macos.md](docs/native-macos.md).
+- **README:** restyled (CI and platform badges, a state-at-a-glance table, the long tables
+  folded into click-to-open sections) and credits the Mac port's author; content unchanged.
 - **Where the code is:** all work is in `main`. PRs 1, 2, 4, 5 and 6 came from
   `claude/intelligent-goodall-9g1pou`, PR 3 from `claude/adoring-pasteur-wiqe0c`, and four
   commits went straight to `main` from that second branch.

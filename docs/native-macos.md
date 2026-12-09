@@ -14,8 +14,9 @@ differences, all fixed: macOS' `shm_open` refuses `O_CLOEXEC`; macOS will not ma
 shared-memory object copy-on-write (those views are now private copies); and Rust gives each
 thread an 8 KiB signal stack on most x86-64 Linux machines, which a debug build's fault handler
 overflows (threads that can fault now get 128 KiB of their own). **The 42 tests of those layers
-pass on both.** The C runtime (below) adds 24, written and run on Linux, where all 66 pass;
-CI's run of the commit that added it is their first on a Mac.
+pass on both.** The C runtime (below) adds 24, written and run on Linux, where all 66 pass.
+They have not run on a Mac yet: for that commit GitHub assigned no Apple silicon runner in four
+attempts (a capacity shortage), so the Mac job was cancelled before its first step.
 
 ## What is done: `crates/larp-native`
 
