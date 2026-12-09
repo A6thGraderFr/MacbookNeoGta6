@@ -499,4 +499,4 @@ pub unsafe fn spawn(stack_size: usize, start: usize, parameter: usize) -> std::i
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

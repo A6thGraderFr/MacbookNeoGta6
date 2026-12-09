@@ -2,6 +2,11 @@ use super::*;
 use crate::image::tests::{TITLE, bind};
 use crate::image::{Export, Image, Placement};
 
+/// Held by the tests that register TLS and run TLS callbacks: threads
+/// call every registered image's callbacks, so two such tests at once
+/// would count each other's.
+pub(crate) static TLS_CALLBACKS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn export(image: &Image, name: &str) -> usize {
     match image.export(name) {
         Some(Export::Address(at)) => at,
@@ -9,18 +14,20 @@ fn export(image: &Image, name: &str) -> usize {
     }
 }
 
-/// The only test that registers TLS (the process' list is global): the
-/// fixture takes index 0, and its `gs:[0x58]` code reads each thread's own
+/// The fixture's static TLS: its `gs:[0x58]` code reads each thread's own
 /// block.
 #[test]
 fn title_threads_get_their_own_tls() {
+    let _serial = TLS_CALLBACKS.lock().unwrap_or_else(|e| e.into_inner());
     let image = Image::map(TITLE, Placement::Anywhere, &mut bind).unwrap();
     let peb = init_process(ProcessInfo { image_base: image.base(), processors: 6, heap: 0 }).unwrap();
     assert_eq!(get::<usize>(peb + offsets::PEB_IMAGE_BASE), image.base());
     let tls = image.tls().unwrap();
-    assert_eq!(register_tls(image.base(), &tls), 0);
+    // Index 0 unless another test registered first (the list is the
+    // process'); the fixture reads its `_tls_index`, so any index works.
+    let index = register_tls(image.base(), &tls);
     // SAFETY: the image's `_tls_index`.
-    assert_eq!(unsafe { (tls.index_slot as *const u32).read() }, 0);
+    assert_eq!(unsafe { (tls.index_slot as *const u32).read() }, index);
 
     let bump = export(&image, "title_tls_bump");
     let zeros = export(&image, "title_tls_zeros");

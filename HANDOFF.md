@@ -224,7 +224,9 @@ Nothing here has run on a Mac yet.
 The Windows platform larp's runtime and the title's code stand on, rebuilt over POSIX, for an
 x86-64 macOS process (Rosetta runs it on Apple silicon). Linux x86-64 shares the code, so it is
 built and tested here; it compiles and assembles for `x86_64-apple-darwin` (checked from
-Linux). 38 tests, 0 failures in 400 runs (debug and release, parallel and one at a time).
+Linux). 40 tests, 0 failures in 400 runs (debug and release, parallel and one at a time).
+CI (`.github/workflows/native.yml`) also runs them on an Apple silicon Mac under Rosetta: the
+first run passed all but anonymous sections (`shm_open` refuses `O_CLOEXEC` on macOS; fixed).
 - `vm`: `VirtualAlloc`/`Free`/`Protect`/`Query` over `mmap`, guard pages, write watching,
   placeholders, address requirements.
 - `section`: file mappings over `memfd`/`shm_open`, views into placeholders (`xmem`'s shape).
@@ -234,6 +236,9 @@ Linux). 38 tests, 0 failures in 400 runs (debug and release, parallel and one at
 - `teb`: TEB/PEB at `gs` (Linux `arch_prctl`; macOS the two TSD slots reserved for Windows
   code at `gs:[0x30]`/`gs:[0x58]`, as Wine does), per-thread TLS, TLS callbacks, TLS slots,
   title threads.
+- `process` and `shared`: a title started as Windows starts a process (PEB, TLS index 0,
+  fault handlers, `KUSER_SHARED_DATA` at `0x7ffe0000`, `DLL_PROCESS_ATTACH`, the entry point
+  on a thread with the exe's stack reserve).
 - `exception`: signals become Windows exceptions dispatched on the faulting thread's stack
   (outside the handler); vectored handlers, `RtlVirtualUnwind`, `__C_specific_handler`,
   `RtlUnwindEx`, `RaiseException`, `RtlCaptureContext`/`RtlRestoreContext` (resumes without

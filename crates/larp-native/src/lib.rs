@@ -30,8 +30,12 @@
 pub mod exception;
 #[cfg(all(unix, target_arch = "x86_64"))]
 pub mod image;
+#[cfg(all(unix, target_arch = "x86_64"))]
+pub mod process;
 #[cfg(unix)]
 pub mod section;
+#[cfg(unix)]
+pub mod shared;
 #[cfg(all(unix, target_arch = "x86_64"))]
 pub mod teb;
 #[cfg(unix)]

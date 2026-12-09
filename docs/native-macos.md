@@ -7,9 +7,10 @@ program (Rosetta still runs it on Apple silicon) that provides the Windows platf
 title's code expects by itself, on POSIX.
 
 **State (9 December 2026): the bottom layers exist and are tested; the game does not run
-natively yet.** Nothing of this has run on a Mac or under Rosetta. It is built and tested on
-Linux x86-64, which shares the code (only the `gs` set-up and the signal-context layout
-differ), and compiles and assembles for `x86_64-apple-darwin`.
+natively yet.** They are built and tested on Linux x86-64, which shares the code (only the `gs`
+set-up and the signal-context layout differ), and **CI runs the same tests on an Apple
+silicon Mac, as an x86-64 program under Rosetta**: the first run there passed everything but
+anonymous sections (macOS' `shm_open` refuses `O_CLOEXEC`), which is fixed.
 
 ## What is done: `crates/larp-native`
 
@@ -19,6 +20,8 @@ differ), and compiles and assembles for `x86_64-apple-darwin`.
 | Sections | `src/section.rs` | `CreateFileMapping`/`MapViewOfFile3`/`UnmapViewOfFile2`: pagefile-backed sections (`memfd_create` on Linux, unlinked `shm_open` on macOS) or file-backed ones; views anywhere, at an address, or in place of a placeholder (one `mmap(MAP_FIXED)`), copy-on-write views, unmapping back to a placeholder. This is the shape of `xmem`'s physical memory | 7 |
 | Image mapper | `src/image.rs` | maps a PE32+ exe/DLL: preferred base or anywhere, sections copied, base relocations, every import bound through a callback (delay imports too), section protections, exports, the TLS template, function-table registration (`RtlLookupFunctionEntry`, `RtlPcToFileHeader`) | 8 |
 | Threads | `src/teb.rs` | TEB and PEB, `gs` set up so the title finds them (Linux: `arch_prctl(ARCH_SET_GS)`; macOS: the two TSD slots Apple reserves for Windows code, which sit at `gs:[0x30]` and `gs:[0x58]`, as Wine does), static TLS per thread (the exe takes index 0 as on Windows), TLS callbacks on thread start/end, `TlsAlloc`/`TlsGetValue`/`TlsSetValue` with expansion slots, `GetLastError`, title threads | 2 |
+| Process start | `src/process.rs` | starts a title as Windows starts a process: maps the exe, makes the PEB, gives its static TLS index 0, installs the fault handlers, maps `KUSER_SHARED_DATA`, then runs the TLS callbacks with `DLL_PROCESS_ATTACH` and the entry point on a thread with the stack the exe reserves | 1 |
+| Shared user data | `src/shared.rs` | `KUSER_SHARED_DATA` at `0x7ffe0000` (time, tick count, OS version, processor features), read-only to the title, its clocks refreshed every millisecond through a second, writable view of the same page | (in the above) |
 | Exceptions | `src/exception.rs`, `src/exception/` | signals to Windows exceptions: access violations (read/write/execute, guard pages), illegal and privileged instructions, divide by zero and float faults, breakpoints; vectored handlers; the title's `__try`/`__except`/`__finally` through its unwind tables (`RtlVirtualUnwind` with epilogs and chained entries, `__C_specific_handler`, `RtlUnwindEx`); `RaiseException`; `RtlCaptureContext`/`RtlRestoreContext`; the unhandled-exception filter and a crash report | 8 |
 
 The test exe is `tests/fixtures/title.c`, built freestanding by `tests/fixtures/build.sh` (clang,
@@ -67,9 +70,8 @@ CC_x86_64_apple_darwin=clang cargo clippy --target x86_64-apple-darwin -p larp-n
 
 ## What is left, in order
 
-1. **Wire the title up end to end on Linux/macOS:** a `larp-native` driver that maps the title
-   with `image`, binds imports to larp's runtime, makes the main thread's TEB, runs the TLS
-   callbacks and the entry point. The image mapper, TEB and exceptions are ready for it.
+1. **Bind the real title's imports to larp's runtime** and start it with `process::load` and
+   `Title::run` (done and tested with the test exe). This needs items 2 and 3.
 2. **The title's C runtime imports.** On Windows the title's CRT imports (`ucrtbase`,
    `vcruntime140`: `memcpy`, `malloc`, `_wfopen`, C++ exception handling) bind to the host's
    own DLLs. Natively nothing provides them. Options: implement the used subset in Rust; or map
@@ -85,8 +87,9 @@ CC_x86_64_apple_darwin=clang cargo clippy --target x86_64-apple-darwin -p larp-n
    builds for macOS; Apple's Metal Shader Converter can turn its DXIL into Metal IR. The D3D12
    back end (`larp-gpu`, 117k lines) has to be rewritten against Metal. This is the largest
    item by far.
-5. **`KUSER_SHARED_DATA`** (`0x7ffe0000`): Windows code may read the time and the OS version
-   from that page directly. Map it, and refresh its clocks from a thread, if the title reads it.
+5. **`KUSER_SHARED_DATA` on macOS** (done in `shared`): `0x7ffe0000` is inside the 4 GiB
+   `__PAGEZERO` a macOS binary gets by default, so larp's binary must be linked with
+   `-pagezero_size 0x1000` for the page to go there (the start continues without it).
 6. **The console-instruction loop.** Rosetta has no `clzero` (nor SSE4a's `extrq`/`insertq`):
    each one costs a signal and a dispatch, and the title zeroes memory with a `clzero` loop all
    through a frame. `larp-loader`'s emulation already does a whole loop per exception;
