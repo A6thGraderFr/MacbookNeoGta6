@@ -9,25 +9,31 @@
 ![macOS 15.4+](https://img.shields.io/badge/macOS-15.4%2B-black?logo=apple)
 ![Apple silicon](https://img.shields.io/badge/Apple%20silicon-Rosetta%202-555?logo=apple)
 ![Rust](https://img.shields.io/badge/Rust-larp--native-orange?logo=rust)
+![Windows functions rebuilt](https://img.shields.io/badge/Windows%20functions%20rebuilt-1%2C300-2ea44f)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
 
 Mac port by **[A6thGraderFr](https://github.com/A6thGraderFr)**
 
 [Quick start](#-quick-start-mac) · [What changes](#-what-this-fork-changes) ·
-[No Wine](#-running-without-wine-in-progress) · [Handoff](HANDOFF.md) · [Credits](#-credits-and-license)
+[No Wine](#-running-without-wine-in-progress) · [Things we found](#-interesting-things-we-found-along-the-way) ·
+[Handoff](HANDOFF.md) · [Credits](#-credits-and-license)
 
 </div>
 
 ---
 
 larp is a compatibility layer that runs Xbox Series titles on Windows from files you supply.
-This fork makes it start under **Wine + Apple's D3DMetal** on macOS, with settings cut down
-for a small Mac, and is building a **native macOS runtime with no Wine at all**.
+This fork does two things with it:
+
+1. 🍷 makes it start under **Wine + Apple's D3DMetal** on macOS, with settings cut down for a
+   small Mac, and
+2. 🦀 builds a **native macOS runtime with no Wine at all**, by rebuilding the parts of Windows
+   that programs use, one function at a time, in Rust.
 
 | | State |
 |---|---|
 | 🍷 **On Wine** (free Game Porting Toolkit or CrossOver) | Built and packaged as the Mac kit; **not yet run on a Mac** |
-| 🦀 **Without Wine** (`crates/larp-native`) | Windows memory, executables, threads, exceptions and the game's C runtime done and tested; **small Windows programs run natively**, the game does not yet |
+| 🦀 **Without Wine** (`crates/larp-native`) | Windows memory, executables, threads, exceptions, the C runtime and now **kernel32** (1,300 Windows functions in all) done and tested; **Windows programs that use the Windows API run natively**; the game does not yet |
 | 🪟 **On Windows** | Behaves like upstream larp-amd |
 
 > ⚠️ **Status: untested on real hardware.** It compiles and the launcher is written, but
@@ -58,7 +64,7 @@ Full guide, log reading and troubleshooting: **[docs/macos.md](docs/macos.md)**.
 Running with no Wine at all is being built, but the game does not run that way yet: see
 **[Running without Wine](#-running-without-wine-in-progress)** below.
 
-## 🛠️ What this fork changes
+## 🧰 What this fork changes
 
 <details>
 <summary><b>Every change, and why</b> (click to open)</summary>
@@ -132,10 +138,42 @@ directly; the `host device: unified memory` log line says whether D3DMetal allow
 
 ## 🦀 Running without Wine (in progress)
 
-The long-term plan is to drop Wine and run larp as a real macOS program (Rosetta still runs
-its x86-64 code, and the game's). The bottom layer, the parts of Windows that larp and the
-game's code stand on, is rebuilt over macOS in **`crates/larp-native`**. **The game does not
-run this way yet.**
+Wine works by pretending to be Windows for a whole Windows program. The long-term plan here is
+smaller and more direct: make larp a real macOS program, and give the game's code only the
+Windows functions it actually calls, rebuilt in Rust on top of macOS. Rosetta still runs the
+x86-64 code (larp's and the game's) on Apple silicon. That runtime is
+**`crates/larp-native`**. **The game does not run this way yet**, but ordinary Windows programs
+already do.
+
+### 🧱 The idea in one picture
+
+```text
+   the game's own x86-64 code (the .exe you supply)
+            │  calls Windows functions: CreateThread, printf, VirtualAlloc, ReadFile ...
+            ▼
+   larp-native: those functions, rebuilt in Rust            ◀── what is being built
+     ├─ kernel32    threads, locks, waits, files, heaps, time, modules   468 functions
+     ├─ C runtime   printf, malloc, qsort, strings, math, setjmp         832 functions
+     └─ the floor   Windows memory, loading .exe files, TEB at gs, exceptions from signals
+            │  becomes
+            ▼
+   macOS: mmap, pthreads, signals, file descriptors   (Rosetta runs all of it on Apple silicon)
+```
+
+Every function is written with Windows' calling convention (`extern "win64"`), so the game's
+code calls it exactly as it would call the real one on Windows.
+
+### 📈 How far it has come
+
+| Step | What it made possible | Tests |
+|---|---|---|
+| 1. The floor | Windows memory rules over `mmap`, loading `.exe` files, threads with Windows' thread block at `gs`, Windows exceptions (`__try`/`__except`) from macOS signals | 42 |
+| 2. The C runtime | The game's `printf`, `malloc`, `qsort`, strings, files, time and maths: 832 functions | +24 |
+| 3. A whole program | `hello.exe` runs from start to exit, with no Wine and no Windows | +3 |
+| 4. **kernel32 (new)** | Programs that call Windows itself: threads, critical sections, SRW locks, events, semaphores, waits, thread-local storage, virtual memory, heaps, files and folders, the clock, code pages, modules: 468 functions | +18 |
+| **Total** | **1,300 Windows functions, about 22,000 lines of Rust** | **87** |
+
+### 🗂️ Every part
 
 | Part | State |
 |---|---|
@@ -145,17 +183,19 @@ run this way yet.**
 | Threads: TEB/PEB at `gs`, per-thread TLS, TLS callbacks | ✅ Done, tested |
 | Windows exceptions from macOS signals: vectored handlers, `__try`/`__except`/`__finally`, unwinding | ✅ Done, tested |
 | Starting a title like Windows starts a process, `KUSER_SHARED_DATA` | ✅ Done, tested |
-| Running a whole Windows console program natively (`run` example, `hello.exe`) | ✅ Works on Linux; first Mac run in CI |
 | The game's C runtime (`ucrtbase`, `api-ms-win-crt-*`, the C parts of `vcruntime140`): 832 functions | ✅ Done, tested (C++ exceptions and `msvcp140` not yet) |
-| larp's own code (`larp-hle`, `larp-gpu`) off the Windows API | ❌ Not started |
+| **kernel32 / kernelbase / ntdll** (the Windows API itself): 468 functions | ✅ Done, tested (no completion ports, waitable timers, thread pools or resources yet) |
+| Running whole Windows programs natively (`run` example: `hello.exe`, `winapi.exe`) | ✅ Works on Linux; waiting for a free Mac in CI |
+| larp's own code (`larp-hle`, `larp-gpu`) off the Windows API | ❌ Not started (the next big step) |
 | A Metal renderer in place of D3D12 | ❌ Not started (the largest part) |
 
-### ▶️ Try it: a Windows program, running with no Wine
+### ▶️ Try it: Windows programs, running with no Wine
 
-`hello.exe` (`crates/larp-native/tests/fixtures/hello.c`) is a small Windows x64 console
-program built with the Windows toolchain. larp-native loads it, binds its imports to its own C
-runtime and runs it like Windows would, so its `printf`, `qsort`, `malloc`, `atexit` and its
-own `__try`/`__except` all work, with no Wine and no Windows:
+Two small Windows x64 console programs live in `crates/larp-native/tests/fixtures`. They were
+built with the Windows toolchain (clang for `x86_64-pc-windows-msvc` and lld-link), are checked
+in as `.exe` files, and larp-native loads and runs them like Windows would.
+
+**`hello.exe` uses the C runtime only:**
 
 ```bash
 cargo run -p larp-native --example run -- crates/larp-native/tests/fixtures/hello.exe hi
@@ -174,18 +214,46 @@ SEH: __except caught the null-pointer write (exception code 0xc0000005)
 atexit: goodbye from the Windows side
 ```
 
-On a Mac, add `--target x86_64-apple-darwin` after `run` (Rosetta runs it). A program that
-imports anything else (`kernel32.dll`, say) is refused with the list of what is missing.
+**`winapi.exe` (new) talks to Windows itself:** it imports 64 functions from
+`kernel32.dll`, starts threads, locks, waits, allocates and protects memory, writes and finds
+files, and looks itself up as a module:
+
+```bash
+cargo run -p larp-native --example run -- crates/larp-native/tests/fixtures/winapi.exe
+```
+
+```text
+winapi.exe: the Windows API, natively (kernel32 without Windows)
+thread id is a multiple of 4: yes
+threads: 4 x 10000 increments under a critical section = 40000; exit codes 100 101 102 103
+SRW lock + condition variable: consumed 100 items, sum 5050
+events and semaphores: a wait before the signal timed out (WAIT_TIMEOUT); 3 threads got through; InitOnce ran 1 time(s)
+TLS: this thread 111, the other 222; FLS callback at its exit got 333
+VirtualAlloc: reserved 1 MiB, committed 64 KiB, byte 42; read-only page faulted into __except (0xc0000005), region 0x1000 bytes
+heaps: zeroed yes, HeapSize 100 then 1000 after HeapReAlloc; a private heap of 1000 blocks destroyed: yes
+files: wrote 10 bytes, read "file" at offset 6, size 10; FindFirstFile found it: yes; deleted (error 2)
+modules: GetModuleHandle(NULL) is the image: yes; kernel32 starts with MZ: yes; GetProcAddress works: yes; LoadLibrary(d3d12.dll) fails with 126
+text: "héllo" is 6 UTF-16 units and 7 UTF-8 bytes (NULs counted); ABC vs abc ignoring case: equal
+system: page 4096, granularity 65536, QPC 10000000 Hz; Sleep(30) took 30 ms or more: yes; environment: set by the program
+ExitProcess(0)
+```
+
+Every line is a check: 40000 means no increment was lost between four threads, 5050 means no
+item was lost between a producer and a consumer, `0xc0000005` is a real fault turned into a
+Windows exception and caught by the program's own `__except`. On a Mac, add
+`--target x86_64-apple-darwin` after `run` (Rosetta runs it). A program that imports something
+larp-native lacks (`user32.dll`, say) is refused up front with the list of what is missing.
 
 ### 🧪 Tests
 
-The **Native port** workflow (`.github/workflows/native.yml`) runs its 69 tests on Linux and on
-an Apple silicon Mac as an x86-64 program under Rosetta, then runs `hello.exe`. The 42 from
-before the C runtime pass on both; its first Mac runs found three things macOS does differently
-(shared memory flags, copy-on-write views of shared memory, signal-stack sizes), all fixed. The
-newer ones pass on Linux; for the C runtime's commit GitHub had no Apple silicon runner free in
-four attempts (a capacity shortage on GitHub's side, not a failed test), so their Mac result is
-still to come. To run the tests on your own Mac (Rosetta installed:
+The **Native port** workflow (`.github/workflows/native.yml`) runs all 87 tests on Linux (debug and
+release) and on an Apple silicon Mac as an x86-64 program under Rosetta, then runs
+`hello.exe` and `winapi.exe` on both. The first 42 pass on both; their first Mac runs found three things
+macOS does differently, all fixed (see [below](#-interesting-things-we-found-along-the-way)).
+The C runtime and kernel32 pass on Linux, including 30 back-to-back runs of the whole suite
+under load. On the Mac they are still waiting for their first run: for the last pushes GitHub
+had no Apple silicon runner free, so the Mac job was cancelled before its first step (a capacity
+shortage on GitHub's side, not a failed test). To run them on your own Mac (Rosetta installed:
 `softwareupdate --install-rosetta --agree-to-license`):
 
 ```bash
@@ -197,6 +265,56 @@ cargo test -p larp-native --target x86_64-apple-darwin
 ```
 
 How it works, what is left and the known caveats: **[docs/native-macos.md](docs/native-macos.md)**.
+
+---
+
+## 🔍 Interesting things we found along the way
+
+Rebuilding Windows one function at a time means meeting all its odd corners. A few favourites:
+
+- 🧵 **Windows thread ids are multiples of 4.** They come from the same table as handles, which
+  counts in fours. macOS thread ids are 64-bit numbers and Linux's are small process ids, so
+  larp-native hands out Windows-style ids itself, from `0x100` up. `winapi.exe` checks it.
+- 🚪 **`ExitThread` does not clean up, on purpose.** Windows ends a thread on the spot: no
+  destructors, no `__finally` blocks. larp-native copies that by jumping straight back to where
+  the thread started, past every frame of the program's code, instead of unwinding.
+- 📅 **Windows counts time from 1 January 1601.** That year starts a 400-year cycle of the
+  Gregorian calendar, which keeps the leap-year maths simple (and it was a Monday). A Windows
+  file time counts 100-nanosecond steps from there; the Unix start, 1970, is
+  116,444,736,000,000,000 steps later.
+- 🔡 **Windows sorts `a` before `A`.** Its language-aware string comparison puts lowercase
+  first, the opposite of character-code order, where `A` is 65 and `a` is 97.
+- 🎲 **Same seed, same "random" numbers.** Windows' `rand()` after `srand(1)` gives 41, then
+  18467. larp-native uses the same formula, so a game that seeds its randomness gets exactly
+  what it would get on Windows.
+- 🪤 **A bug in the test, not in the emulator.** The first `winapi.exe` hung. It signalled an
+  auto-reset event three times before anyone was waiting, and an event remembers only one
+  signal. It would have hung on real Windows too. It now uses a semaphore, which counts.
+- 🕳️ **macOS keeps the first 4 GiB of every program empty** (`__PAGEZERO`), and Windows' shared
+  clock page sits at `0x7ffe0000`, right inside it. larp must be linked with a smaller page zero
+  for that address to be free.
+- 🍏 **macOS is not Linux**, as the first Mac CI run showed: `shm_open` refuses the
+  close-on-exec flag, shared memory cannot be mapped copy-on-write, and the smallest signal stack
+  macOS accepts is 32 KiB, while Rust gives Linux threads 8 KiB, too little for a debug build's
+  crash handler.
+- 🖨️ **Windows prints things its own way.** `printf("%p")` gives 16 uppercase digits with no
+  `0x`, and the "not a number" from 0/0 prints as `-nan(ind)`. The C runtime copies both.
+- 🖥️ **"Are you a console?" is answered by failing.** The C runtime asks `GetConsoleMode`; when
+  output goes to a file or a pipe the call fails, and that failure is the answer.
+- 🎭 **Fake DLLs with real headers.** Programs check that `GetModuleHandle("kernel32")` points at
+  memory starting with `MZ`, the two letters every Windows executable starts with. larp-native
+  gives each system DLL a page with a made-up header, and `GetProcAddress` looks the names up in
+  Rust tables.
+- 🧬 **Byte-identical rebuilds.** Adding `winapi.exe` changed the fixture build script, but
+  `title.exe` and `hello.exe` came out the same, byte for byte: clang and lld-link build the
+  same program the same way every time.
+- ⚡ **Rosetta's AVX depends on the macOS version.** Rosetta runs AVX and AVX2 from macOS 15 on,
+  so `IsProcessorFeaturePresent` asks the CPU at run time instead of trusting a fixed list.
+- 🚦 **The Mac tests wait for a free Mac.** GitHub's Apple silicon runners were full for the last
+  pushes ("not acquired by Runner of type hosted"). That shows as a red ✗, but no test failed.
+
+More of these, with the details and where they live in the code, are in
+**[HANDOFF.md](HANDOFF.md#-field-notes-interesting-things-found-along-the-way)**.
 
 ---
 
@@ -215,7 +333,8 @@ cargo build --release -p larp
 ```
 
 Or let GitHub build it: the **Mac kit** workflow (`.github/workflows/mac-kit.yml`) does this on
-every push.
+every push. The native runtime builds anywhere with Rust on x86-64 Linux or macOS:
+`cargo test -p larp-native`.
 
 > ⚠️ **Never run commands or scripts posted in issue comments**, especially lines with
 > `iex`, `irm`, `curl | sh` or `powershell`. Real fixes come as commits in this repository.
@@ -226,7 +345,8 @@ every push.
 
 - **Mac port: [A6thGraderFr](https://github.com/A6thGraderFr)**, who made this fork: the Mac
   support under Wine, the free-Wine (no CrossOver) path, the Mac kit, and the no-Wine native
-  runtime in `crates/larp-native`.
+  runtime in `crates/larp-native` (its memory, loader, threads, exceptions, C runtime and
+  kernel32).
 - **[larp-amd](https://github.com/iceboerg00/larp-amd)**, **[larp](https://github.com/larpcity/larp)**
   and the **[gamingwithhomie/larp](https://github.com/gamingwithhomie/larp)** fork, with their contributors.
 - **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and contributors, the base of larp.

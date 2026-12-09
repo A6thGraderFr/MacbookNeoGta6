@@ -1,70 +1,339 @@
-# Handoff: Mac port state (December 2026)
+# 🍎 Handoff: the Mac port (December 2026)
 
-Mac port by [A6thGraderFr](https://github.com/A6thGraderFr). Everything is on `main`,
-including the run without CrossOver (the free Game Porting Toolkit build's Wine 7.7) and the
-native port (`crates/larp-native`, no Wine at all). Nothing here has run on a Mac yet.
+> Mac port by **[A6thGraderFr](https://github.com/A6thGraderFr)**. Everything is on `main`.
+> This file is for picking up where the work left off: what exists, what was checked, what
+> surprised us on the way, and what to do next. **Nothing here has run on a real Mac yet.**
 
-## Status in plain words (9 December 2026)
-- **No CrossOver needed any more (newest work, branch above):** the free Wine with D3DMetal
-  is Apple's Game Porting Toolkit packaged for Homebrew
-  (`brew install --cask gcenx/wine/game-porting-toolkit`, the launcher offers it). It turned
-  out to be **Wine 7.7** with D3DMetal 3.0 (its recipe is Apple's original one, CrossOver
-  22.1.1 sources; only D3DMetal changes between toolkit versions), and larp needed Wine 9.0.
-  larp now loads and maps memory on Wine 7.7 and 8.0; see "Done (no CrossOver)". Free Wine
-  9+/11 builds (Gcenx's `wine-stable`) exist but ship no D3DMetal.
-- **Native (no Wine at all): started, far from running the game.** `crates/larp-native` now
-  provides the Windows platform's bottom layers on POSIX, tested with real code: Windows
-  memory and sections, a PE image mapper, TEBs and TLS at `gs`, and Windows exceptions from
-  signals (vectored handlers, the title's own `__try`/`__except`/`__finally`), a title
-  started like a Windows process, and now **the title's C runtime** (832 `ucrtbase`/`vcruntime140`
-  functions, in Rust; see "Done (native port, layer 2)"), and **a whole Windows console program
-  now runs natively** (`hello.exe` through the `run` example: printf, qsort, the heap, atexit,
-  and its own `__except` catching a segfault). The 42 tests of the first layer pass
-  in CI on Linux and on an Apple silicon Mac under Rosetta; with the C runtime's 24 and the
-  `run` example's 3, all 69 pass on Linux. **The C runtime has not run on a Mac yet:** for its commit (`b0497c9`) GitHub
-  assigned no Apple silicon runner in four attempts ("not acquired by Runner of type hosted",
-  a capacity notice for macOS arm64), so the macos-rosetta job was cancelled with no step run
-  and the Native port run shows as failed. Re-run it from the Actions tab, or run
-  `cargo test -p larp-native --target x86_64-apple-darwin` on a Mac. What remains: C++
-  exceptions and `msvcp140` (if the title imports them), `larp-hle`/`larp-gpu` off the
-  `windows` crate, and a Metal back end in place of D3D12. Plan and state:
-  [docs/native-macos.md](docs/native-macos.md).
-- **README:** restyled (CI and platform badges, a state-at-a-glance table, the long tables
-  folded into click-to-open sections) and credits the Mac port's author; content unchanged.
+**Contents:** [Read this first](#-read-this-first-9-december-2026) ·
+[Where everything stands](#-where-everything-stands) ·
+[The native port, layer by layer](#-the-native-port-layer-by-layer) ·
+[kernel32 in plain words](#-kernel32-in-plain-words) ·
+[Working on it](#-working-on-larp-native-practical-notes) ·
+[Field notes](#-field-notes-interesting-things-found-along-the-way) ·
+[Next steps](#-next-steps-by-value) ·
+[The Wine road](#-the-wine-road-in-plain-words) ·
+[Reference log](#-reference-the-detailed-log)
+
+---
+
+## 📌 Read this first (9 December 2026)
+
+**There are two roads to the Mac, and both are on `main`.**
+
+The first road is **Wine**: larp stays a Windows program and runs under Wine with Apple's
+D3DMetal on the Mac. That road is finished as far as it can be without a Mac. GitHub builds
+`larp.exe` and packs a one-click **Mac kit** on every push, it works on the free Game Porting
+Toolkit (Wine 7.7) as well as CrossOver 24+, and every setting is tuned for 8 GB. What nobody
+knows yet is whether D3DMetal gives larp the graphics features it needs. Only a run on a Mac
+will tell.
+
+The second road is **no Wine at all**: larp becomes a real macOS program, and the Windows
+functions the game's code calls are rebuilt in Rust in `crates/larp-native`. This road is long
+(the graphics alone are months of work), but each layer is useful and tested on its own, and
+the newest one is a big step:
+
+> 🆕 **kernel32 is done.** It is the part of Windows that every Windows program talks to for
+> threads, locks, files, memory, the clock and modules. Before it, larp-native could only run
+> programs that used nothing but the C runtime. Now it runs programs that use Windows itself:
+> **468 functions in about 6,500 lines of Rust**, 17 unit tests, and a new test program,
+> `winapi.exe`, that imports 64 of them and checks each one does what Windows does. With the
+> C runtime that makes **1,300 Windows functions and 87 tests**, all passing on Linux.
+
+**The one open question for the native road is the Mac itself.** The first 42 tests have passed
+on an Apple silicon Mac under Rosetta since `7a467bd`. The C runtime and kernel32 have not run
+there yet, because GitHub had no Apple silicon runner free for the last pushes (the job is
+cancelled before its first step; no test fails). Re-running the job, or running
+`cargo test -p larp-native --target x86_64-apple-darwin` on any Apple silicon Mac, answers it.
+
+## 🧭 Where everything stands
+
+| Road | What works | Ran on a Mac? | Next |
+|---|---|---|---|
+| 🍷 **Wine** (Mac kit) | `larp.exe` builds in release on every push; the kit packs; the launcher passes dry runs with both Wine paths | ❌ Not yet | Download the kit, run `Start on Mac.command --check-copies`, then the game; send back `logs/play-*.log` |
+| 🦀 **No Wine** (`crates/larp-native`) | Memory, executables, threads, exceptions, the C runtime, kernel32; `hello.exe` and `winapi.exe` run start to finish | ⚠️ The first 42 tests pass there; the rest wait for a free runner | Re-run the Mac job; then move `larp-hle` off the `windows` crate onto larp-native |
+| 🪟 **Windows** | Behaves like upstream larp-amd (Mac changes stay off) | n/a | Nothing |
+
+## 🦀 The native port, layer by layer
+
+Each layer stands on the ones above it in this table. Line counts include each layer's tests.
+
+| # | Layer | Where | Lines | Tests | What it gives the program |
+|---|---|---|---|---|---|
+| 1 | Virtual memory | `src/vm.rs` | 844 | 13 | `VirtualAlloc` rules over `mmap`: reservations, commit, protections, guard pages, write watching, placeholders |
+| 1 | Sections | `src/section.rs` | 399 | 9 | Shared memory and views, the shape of the console's memory API |
+| 1 | Executables | `src/image.rs` | 472 | 8 | Loads a Windows `.exe`: relocations, imports, TLS, exception tables |
+| 1 | Threads | `src/teb.rs` | 518 | 2 | Windows' thread block (TEB) at `gs`, per-thread TLS, TLS callbacks, Windows thread ids |
+| 1 | Process start | `src/process.rs`, `src/shared.rs` | 289 | 1 | Starts a title as Windows starts a process; the shared clock page at `0x7ffe0000` |
+| 1 | Exceptions | `src/exception.rs`, `src/exception/` | 2,128 | 9 | macOS signals become Windows exceptions; `__try`/`__except`/`__finally`, unwinding, `setjmp`/`longjmp` |
+| 2 | C runtime | `src/crt.rs`, `src/crt/` | 9,473 | 24 | 832 functions: `printf`, `malloc`, strings, files, time, maths |
+| 3 | Whole programs | `examples/run.rs`, `tests/run_example.rs` | | 4 | Load, bind, run, exit with the program's code |
+| 4 | **kernel32** 🆕 | `src/kernel32.rs`, `src/kernel32/` | 7,087 | 17 | 468 functions: the Windows API itself (below) |
+
+The whole crate is about 22,000 lines. `larp_native::bind(dll, symbol)` finds any import in the
+C runtime first, then in kernel32, so a program can import a function from whichever DLL
+name it likes (`kernel32`, `kernelbase`, `ntdll` or an `api-ms-win-core-*` set).
+
+## 🆕 kernel32 in plain words
+
+When a Windows program wants something from the system (a thread, a file, a lock, the time) it
+calls a function in `kernel32.dll`. larp-native now answers those calls itself. What is in it,
+file by file:
+
+| File | What it covers |
+|---|---|
+| `kernel32.rs` | The function table, binding, the handle table, error codes (`GetLastError` values), string helpers that follow Windows' copy-out rules |
+| `kernel32/park.rs` | An address-keyed parking lot (128 stripes): threads sleep on an address and are woken by it. Every lock below is built on it |
+| `kernel32/sync.rs` | Critical sections, SRW locks, condition variables, `InitOnce`, `WaitOnAddress`, lock-free lists (SList), and ntdll's `Rtl*` names for them |
+| `kernel32/object.rs` | Events, semaphores, mutexes, `WaitForSingleObject`, `WaitForMultipleObjects` (any or all), `SignalObjectAndWait`, named objects, `CloseHandle`, `DuplicateHandle` |
+| `kernel32/thread.rs` | `CreateThread` (suspended or not), `ExitThread`, exit codes, thread names, `Sleep`, TLS slots, fiber-local storage with its callbacks |
+| `kernel32/memory.rs` | `VirtualAlloc` and friends over `vm`, write watching, heaps (`HeapAlloc`, private heaps), `LocalAlloc`/`GlobalAlloc` |
+| `kernel32/file.rs` | `CreateFile`, `ReadFile`/`WriteFile` (with overlapped offsets and events), file sizes, times and attributes, folders, `FindFirstFile`, paths, temp files, disk space, the console |
+| `kernel32/system.rs` | Clocks (`QueryPerformanceCounter`, file times, calendar), time zone, CPU and memory info, the Windows version, processes, environment, errors, vectored handlers, unwinding, `EncodePointer` |
+| `kernel32/module.rs` | `GetModuleHandle`, `GetModuleFileName`, `GetProcAddress` (also into the program's own exports), `LoadLibrary` |
+| `kernel32/text.rs` | UTF-16 ↔ UTF-8 and other code pages, `lstr*`, string comparison and case mapping, the locale (en-US), `FormatMessage` |
+| `kernel32/tests.rs` | 17 tests that call each area through its exported address, with Windows' calling convention |
+
+### How it is built (the decisions worth knowing)
+
+- **Locks live in the program's own memory, like on Windows.** A `CRITICAL_SECTION` or an SRW
+  lock is a few bytes the program owns, often zeroed or copied by hand. larp-native keeps all
+  its state in those bytes (an SRW lock is one word: bit 0 for a writer, readers counted in
+  twos) and parks waiting threads by address, so nothing is allocated behind the program's back
+  and a zero-filled lock just works.
+- **Waitable objects share one wait lock.** Events, semaphores, mutexes and threads are checked
+  and taken under one global lock with one condition variable. That makes
+  `WaitForMultipleObjects(..., TRUE, ...)` (take all or nothing) simple and correct. If the game
+  waits very often from many threads, this is the place to split up later.
+- **Handles count in fours from `0x1000`**, as Windows' do. `-1` is the current process, `-2`
+  the current thread, and the three standard streams have small fixed handles until the program
+  replaces them with `SetStdHandle`.
+- **Thread ids are Windows-style** (multiples of 4 from `0x100`), handed out by `teb`.
+- **`ExitThread` jumps, it does not unwind.** Every thread starts through `call_guarded`, which
+  saves its registers and stack pointer; `ExitThread` restores them and returns from there, so
+  the program's frames are dropped exactly as Windows drops them. The entry point of the whole
+  program runs the same way, so `ExitThread` on the main thread works too.
+- **System DLLs are pretend modules.** `GetModuleHandle("kernel32")` returns a page with a
+  made-up but valid `MZ`/PE header; `GetProcAddress` on it looks the name up in the Rust tables.
+  `GetProcAddress` on the program's own image reads its real export table, forwarders included.
+  A DLL larp-native does not know fails `LoadLibrary` with error 126, which is what programs
+  probing for optional DLLs expect.
+- **One process state for both runtimes.** The environment, the command line and process exit
+  live in the C runtime (`crt/runtime.rs`) and kernel32 uses the same ones, so
+  `SetEnvironmentVariableW` and `getenv` agree, and `ExitProcess` flushes the C runtime's files.
+- **Text is UTF-8 underneath.** The program's "ANSI" code page is 65001 (UTF-8); Windows-1252,
+  Latin-1 and ASCII are also there for programs that ask by number.
+
+### What is not in it yet
+
+| Missing | Why it matters, and how hard |
+|---|---|
+| Sections through kernel32 (`CreateFileMapping`, `MapViewOfFile`) | The `section` layer already does the work; this is mostly wiring |
+| I/O completion ports, waitable timers, timer queues, thread pools | Games use these for streaming and timing; each is a contained piece of work |
+| Resources (`FindResource`, `LoadResource`) | Needs the image mapper to keep the resource directory |
+| `SuspendThread` on a running thread, `TerminateThread`, `GetThreadContext` | POSIX cannot stop another thread from outside without signals; `SuspendThread` only counts today (with a warning) |
+| `RtlAddFunctionTable` for generated code | Accepted and ignored, so an exception inside code the program generates cannot unwind |
+| Loading real DLL files with `LoadLibrary` | The image mapper can map them; binding them into the module list is the missing part |
+| Processes, pipes, `DeviceIoControl`, file locks, directory change notifications | Rare in a game; add when the title's import list asks |
+| `_beginthreadex` in the C runtime, C++ exceptions, `msvcp140` | `_beginthreadex` is now easy (it is `CreateThread` plus the C runtime's thread start) |
+
+The real title's import list decides the order. A program that imports something missing is
+refused at load with the list of names, so nothing fails quietly at run time.
+
+## 🔧 Working on larp-native (practical notes)
+
+- **Test everything (Linux x86-64):**
+
+  ```bash
+  cargo test -p larp-native
+  ```
+
+- **Check the macOS build from Linux** (clang stands in for Apple's compiler):
+
+  ```bash
+  CC_x86_64_apple_darwin=clang cargo clippy --target x86_64-apple-darwin -p larp-native --all-targets
+  ```
+
+- **Run a program:** `cargo run -p larp-native --example run -- <program.exe> [args]`.
+- **Do not run `cargo fmt` on this crate.** The workspace's `rustfmt.toml` says 100 columns, but
+  larp-native is formatted at 120. Running `cargo fmt` once rewrapped 31 files that had no real
+  change. Format a new file on its own with
+  `rustfmt --edition 2024 --config max_width=120,use_small_heuristics=Max,use_field_init_shorthand=true <file>`.
+- **The test programs** (`tests/fixtures/*.c`) are rebuilt with `tests/fixtures/build.sh`
+  (clang, lld-link and llvm-dlltool; no Windows SDK) and checked in as `.exe` files, so CI and
+  you never need the toolchain. In `winapi.c` every kernel32 function is declared on a line
+  starting with `K `; the script reads those lines to make `kernel32.lib`. To use a new
+  function there, declare it the same way.
+- **Unit tests call functions the way a program does:** `kernel32/tests.rs` has a
+  `k32!("Name": fn(args) -> ret)` macro that looks the name up in the table and calls it through
+  an `extern "win64"` pointer, and a `with_teb` helper for tests that need a Windows thread block.
+- **Adding a function:** write it as `unsafe extern "win64" fn Name(...)` in the right module and
+  add it to that module's `exports!` list (ntdll aliases go in its `aliases` list).
+
+## 🔍 Field notes: interesting things found along the way
+
+Rebuilding Windows one function at a time means meeting every odd corner of two operating
+systems. These are the ones worth remembering, grouped by where they came from.
+
+### 🍏 macOS is not Linux
+
+- **`shm_open` refuses `O_CLOEXEC` on macOS** (it fails with `EINVAL`), though Linux accepts it.
+  Found by the first Mac CI run; `section.rs` now sets close-on-exec with `fcntl` afterwards.
+- **macOS will not map shared memory copy-on-write.** A copy-on-write view of a pagefile-backed
+  section is now a private copy made when it is mapped. The one difference from Windows: pages
+  the view has not written do not follow later writes to the section.
+- **Signal stacks are a size trap.** Rust gives each thread an 8 KiB signal stack on most
+  x86-64 Linux machines, and a debug build's fault handler overflows it, so threads that can
+  fault get 128 KiB of their own. A test that deliberately used a small stack then failed on
+  macOS for the opposite reason: macOS refuses any signal stack under 32 KiB (`MINSIGSTKSZ`).
+- **The first 4 GiB of a macOS program is a wall** (`__PAGEZERO`), and Windows' shared clock
+  page, `KUSER_SHARED_DATA`, sits at `0x7ffe0000`, inside it. larp has to be linked with
+  `-pagezero_size 0x1000` for the page to land there; without that, start-up goes on without it.
+- **Apple left room for Windows at `gs`.** macOS keeps its own thread data at `gs`, but reserves
+  two slots that sit exactly at `gs:[0x30]` and `gs:[0x58]`, where Windows code looks for its
+  thread block and its TLS array. Wine uses the same trick; so does larp-native.
+- **Thread ids differ everywhere:** Windows' are multiples of 4, macOS's are 64-bit numbers,
+  Linux's are small process ids. larp-native makes Windows-style ones, and `winapi.exe` checks.
+- **Rosetta's CPU features depend on the macOS version.** Rosetta runs AVX and AVX2 from macOS
+  15 on, so `IsProcessorFeaturePresent` asks the CPU at run time (`is_x86_feature_detected!`)
+  instead of returning a fixed list.
+
+### 🪟 Windows quirks the code had to copy
+
+- **Time starts on 1 January 1601**, the first year of a 400-year Gregorian cycle (which keeps
+  leap-year maths simple), and a Monday, which the weekday calculation relies on. A file time
+  counts 100-nanosecond steps from there; 1970 is 116,444,736,000,000,000 steps later.
+- **`QueryPerformanceFrequency` says 10 MHz**, as on current Windows: the counter ticks in
+  100-nanosecond steps, taken from the system's monotonic clock.
+- **The string copy-out rule is an off-by-one trap.** When a buffer is big enough, functions like
+  `GetCurrentDirectoryW` return the length *without* the closing zero; when it is too small, they
+  return the size needed *with* it. The two answers differ by one, on purpose. Helpers in
+  `kernel32.rs` (`out_w`, `out_a`) do it once for everyone.
+- **`TlsGetValue` clears the last error on success**, so a program can tell a stored 0 from a
+  failure. Copied.
+- **An overlapped read at the end of a file fails** with `ERROR_HANDLE_EOF` (38), where a plain
+  read just returns 0 bytes. Copied.
+- **"Are you a console?" is answered by failing.** The C runtime calls `GetConsoleMode` on its
+  output; for a file or a pipe the call fails, and that is how it decides. larp-native fails it
+  for anything that is not a terminal.
+- **Windows' language-aware sort puts `a` before `A`**, the reverse of character-code order,
+  while its C locale folds only ASCII letters when ignoring case. Both copied.
+- **`rand()` after `srand(1)` gives 41, then 18467** on Windows; larp-native uses the same
+  formula, so a seeded game sees the same "random" numbers.
+- **`printf` has Windows manners:** `%p` prints 16 uppercase hex digits with no `0x`, and the NaN
+  from 0/0 prints as `-nan(ind)`.
+- **clang passes a hidden frame to `_setjmp`.** Building for Windows, the compiler calls
+  `_setjmp(buffer, frame)`; that frame is how a Windows `longjmp` knows to unwind (running
+  `__finally` blocks on the way) rather than just jump. larp-native's `longjmp` does the same.
+- **Half of ntdll is kernel32 under another name.** 53 of the 468 names are ntdll's `Rtl*`/`Nt*`
+  names for the same functions (`RtlEnterCriticalSection` is `EnterCriticalSection`).
+- **Programs check that system DLLs start with `MZ`.** Hence the pretend modules with real-looking
+  headers, made read-only after they are written.
+
+### 🧪 Testing lessons
+
+- **The emulator was right; the test was wrong.** The first `winapi.exe` hung. It set an
+  auto-reset event three times before any thread waited, and an event holds only one signal, so
+  two wake-ups were lost. Real Windows would hang the same way. A semaphore, which counts, fixed
+  the test.
+- **Generated import libraries see only what you show them.** `build.sh` makes `kernel32.lib`
+  by reading the `K ` lines in `winapi.c`, and at first it missed `ExitProcess` and `ExitThread`:
+  their declarations started with `__declspec(noreturn)`. They now use a `NORETURN` macro after
+  the `K`.
+- **Byte-identical rebuilds.** After the build script grew a third program, `title.exe` and
+  `hello.exe` came out exactly the same bytes as before, which shows the script change touched
+  nothing else.
+- **Stress before you trust.** The whole suite ran 30 times in a row without a failure, and
+  `winapi.exe` 30 times in release and 15 in debug, because thread bugs hide in the one run in
+  fifty.
+
+### 🚦 GitHub and CI
+
+- **GitHub's Apple silicon runners run out.** For the C runtime's commit (`b0497c9`) and the next
+  one (`8922582`) the Mac job was never picked up ("The job was not acquired by Runner of type
+  hosted even after multiple attempts" and "Due to capacity constraints, jobs targeting macOS
+  arm64 runners may experience longer queue times"). The run shows red, but zero steps ran, so
+  nothing failed. Re-run it from the Actions tab (or
+  `gh api -X POST repos/A6thGraderFr/MacbookNeoGta6/actions/runs/<run id>/rerun-failed-jobs`).
+
+## ✅ Next steps, by value
+
+**On a Mac, the Wine road (needs the owner's Mac):**
+
+1. Download the latest Mac kit (Actions → Mac kit → latest run → `larp-mac-kit`).
+2. On the Mac (free toolkit, or CrossOver 24+ with `--crossover`):
+   `Start on Mac.command --check-copies` (all PASS expected; the timing line says what Wine's own
+   copy costs there), then the first run: read the `host device:` lines (adapter, barriers, mesh
+   shaders, wave lanes), the once-a-minute copy line, and the memory line's
+   `translations ... MB (... MB of them pages of the run's code file)`.
+3. If D3DMetal lacks the enhanced-barrier interfaces: a legacy `ResourceBarrier` fallback in
+   `crates/larp-gpu/src/barriers.rs` (layouts map to states; buffers need state tracking).
+4. Compact always-on FPS counter (was started then dropped): reuse the sampler in
+   `crates/larp-gpu/src/overlay/perf.rs`, which already computes 1% / 0.1% lows.
+5. No-visual-cost frame ideas still open: fewer render-pass splits on Apple's tile GPU (barriers
+   between draws break Metal render encoders), and dropping `MTL_HUD_ENABLED` and
+   `LARP_PERF_OVERLAY` once measuring is done.
+
+**The native road (can be done here, without a Mac):**
+
+1. Get the Native port workflow's Mac job to run once (re-run until a runner takes it) and read
+   its result for the C runtime and kernel32.
+2. Wire sections into kernel32 (`CreateFileMapping`, `MapViewOfFile`, `UnmapViewOfFile`) over
+   `section`, and `_beginthreadex` into the C runtime over `CreateThread`.
+3. Start moving `larp-hle` off the `windows` crate: its memory (`xmem`) onto `vm` and `section`,
+   its vectored handlers onto `exception::add_vectored_handler`, its threads, events and files onto
+   the same code kernel32 now uses. This is what turns larp itself into a macOS program.
+4. Fill kernel32's gaps (completion ports, waitable timers, thread pools) in the order the game's
+   own imports need them.
+5. The Metal renderer, last and largest: `larp-shader` already builds for macOS, and Apple's Metal
+   Shader Converter can take its DXIL.
+
+## 🍷 The Wine road in plain words
+
+- **No CrossOver needed any more:** the free Wine with D3DMetal is Apple's Game Porting Toolkit
+  packaged for Homebrew (`brew install --cask gcenx/wine/game-porting-toolkit`, the launcher
+  offers it). It turned out to be **Wine 7.7** with D3DMetal 3.0 (its recipe is Apple's original
+  one, CrossOver 22.1.1 sources; only D3DMetal changes between toolkit versions), and larp
+  needed Wine 9.0. larp now loads and maps memory on Wine 7.7 and 8.0; see "Done (no CrossOver)"
+  below. Free Wine 9+/11 builds (Gcenx's `wine-stable`) exist but ship no D3DMetal.
 - **Where the code is:** all work is in `main`. PRs 1, 2, 4, 5 and 6 came from
-  `claude/intelligent-goodall-9g1pou`, PR 3 from `claude/adoring-pasteur-wiqe0c`, and four
-  commits went straight to `main` from that second branch.
-- **Does it build:** the whole workspace type-checks for Windows (`cargo check`, re-run after
-  PR 6). clippy finds nothing on lines the Mac work wrote; its findings are in upstream code.
-  **The real Windows build works:** Actions are on again and the "Mac kit" workflow builds
-  `larp.exe` in release (`cargo build --release -p larp` on `windows-latest`) and packs the kit;
-  it passed on `main` after PRs 4 and 5 and on every PR 6 commit (see "Verified").
-- **Does it run on a Mac:** unknown. With the newest work it should start on the free
-  toolkit (Wine 7.7) as well as CrossOver 24+. The next blocker to look for is whether
-  D3DMetal offers the D3D12 interfaces larp needs (see "Unverified assumptions").
-- **Biggest speed change (PR 5):** game memory is copied inside the process under Wine
-  instead of through Windows calls (`LARP_WINE_IN_PLACE`). On CrossOver 24 (Wine 9.0) every
-  such read froze the whole game (thousands a frame); on newer CrossOver it
-  still saves a system call per copy, and every write-back skips a wineserver request.
-  Run `Start on Mac.command --check-copies` first on the Mac: it tests this under your Wine.
-- **Latest RAM change (PR 6):** translated shaders' code is no longer held in RAM for the
-  whole run. It is copied into one file of the run's, mapped, so macOS can drop those pages
-  when memory is short instead of swapping (`LARP_SHADER_CODE_FILE`). How many MB that is shows
-  in the once-a-minute memory line (`... translations N MB (M MB of them pages of the run's
-  code file ...)`).
-- **What it does for speed, with no visual change:** steadier frame pacing, precise short
-  waits under Wine, the game's busy-waits rest instead of holding a fast core, write
-  tracking skips pages the game rewrites every frame, asset streaming runs below the game's
-  threads and reuses its buffers, the shader store is mapped from disk instead of copied.
-- **What still lowers the picture (from the first pass, your call):** the launcher writes
-  `texture_detail = 2` (2 levels down) and `scaling_mode = 1/2` (half render size) into
-  `data/7952987A/settings.ini`, and larp defaults texture detail to 2 on a Mac. The 30 fps
-  cap stays. To get the full picture back: launcher `--textures 0`, and set
-  `scaling_mode` back in F10 or delete that line from `settings.ini`. Memory may then run out
-  on 8 GB.
-- **To try it:** Actions tab, latest "Mac kit" run (on the branch above for the free path),
-  download `larp-mac-kit`, follow `docs/macos.md`. Send back `logs/play-*.log` from the first
-  run.
+  `claude/intelligent-goodall-9g1pou`, PR 3 from `claude/adoring-pasteur-wiqe0c`; since the
+  native port, commits go straight to `main` from `claude/intelligent-goodall-9g1pou`.
+- **Does it build:** the whole workspace type-checks for Windows (`cargo check`). clippy finds
+  nothing on lines the Mac work wrote; its findings are in upstream code. **The real Windows
+  build works:** the "Mac kit" workflow builds `larp.exe` in release
+  (`cargo build --release -p larp` on `windows-latest`) and packs the kit, and it passes on every
+  push to `main`, including the native-port commits.
+- **Does it run on a Mac:** unknown. It should start on the free toolkit (Wine 7.7) as well as
+  CrossOver 24+. The next blocker to look for is whether D3DMetal offers the D3D12 interfaces
+  larp needs (see "Unverified assumptions").
+- **Biggest speed change (PR 5):** game memory is copied inside the process under Wine instead
+  of through Windows calls (`LARP_WINE_IN_PLACE`). On CrossOver 24 (Wine 9.0) every such read
+  froze the whole game (thousands a frame); on newer CrossOver it still saves a system call per
+  copy, and every write-back skips a wineserver request. Run
+  `Start on Mac.command --check-copies` first on the Mac: it tests this under your Wine.
+- **Latest RAM change (PR 6):** translated shaders' code is no longer held in RAM for the whole
+  run. It is copied into one file of the run's, mapped, so macOS can drop those pages when memory
+  is short instead of swapping (`LARP_SHADER_CODE_FILE`). How many MB that is shows in the
+  once-a-minute memory line.
+- **What it does for speed, with no visual change:** steadier frame pacing, precise short waits
+  under Wine, the game's busy-waits rest instead of holding a fast core, write tracking skips
+  pages the game rewrites every frame, asset streaming runs below the game's threads and reuses
+  its buffers, the shader store is mapped from disk instead of copied.
+- **What still lowers the picture (your call):** the launcher writes `texture_detail = 2` (2
+  levels down) and `scaling_mode = 1/2` (half render size) into `data/7952987A/settings.ini`,
+  and larp defaults texture detail to 2 on a Mac. The 30 fps cap stays. To get the full picture
+  back: launcher `--textures 0`, and set `scaling_mode` back in F10 or delete that line from
+  `settings.ini`. Memory may then run out on 8 GB.
+- **To try it:** Actions tab, latest "Mac kit" run, download `larp-mac-kit`, follow
+  `docs/macos.md`. Send back `logs/play-*.log` from the first run.
+
+---
+
+# 📚 Reference: the detailed log
+
+Everything below is the working record, section by section, kept for the details: file names,
+the reasoning behind each change, what was checked and how. The newest native-port section is
+"Done (native port, layer 4: kernel32)".
 
 ## Done
 - `crates/larp-gpu/src/platform.rs`: Wine / macOS detection (`wine_get_host_version`),
@@ -290,7 +559,7 @@ Chosen over mapping Wine's PE `ucrtbase`, which would have needed a large `ntdll
   on writing, and invalid parameters warn and fail with `EINVAL` (Windows would end the
   process) unless the title set a handler.
 
-## Done (native port: a Windows program runs natively)
+## Done (native port, layer 3: a Windows program runs natively)
 - `crates/larp-native/tests/fixtures/hello.c` → `hello.exe` (built by `build.sh`, which now makes
   one import library per C runtime DLL, the functions both fixtures use; `title.exe` came out
   byte-identical). It imports only the C runtime and starts as an MSVC program does.
@@ -300,9 +569,75 @@ Chosen over mapping Wine's PE `ucrtbase`, which would have needed a large `ntdll
 - `crates/larp-native/tests/run_example.rs` (3 tests) runs the built example on `hello.exe` and
   checks every output line and the exit codes; CI runs `hello.exe` as a step on Linux and on the
   Mac, so its output is in the logs. On Linux: works, 69 tests pass, also in release.
-- Next for real programs: `kernel32`/`ntdll` functions over `vm`/`section`/`teb`/`exception`
-  (every MSVC program's start-up imports some: `GetModuleHandleW`, `QueryPerformanceCounter`,
-  `IsProcessorFeaturePresent`, ...).
+- Next for real programs was a `kernel32`/`ntdll` layer (every MSVC program's start-up imports
+  some: `GetModuleHandleW`, `QueryPerformanceCounter`, `IsProcessorFeaturePresent`, ...): done,
+  see the next section.
+
+## Done (native port, layer 4: kernel32, `crates/larp-native/src/kernel32`)
+The Windows API itself: 468 names (415 functions and 53 ntdll `Rtl*`/`Nt*` names for the same
+ones), 7,087 lines with tests. `kernel32::bind` answers for `kernel32`, `kernelbase`, `ntdll`
+and every `api-ms-win-core-*` set by name; `larp_native::bind` tries the C runtime first, then
+kernel32. Plain-words tour above ("kernel32 in plain words").
+- **Shared state with the C runtime:** `crt/runtime.rs` now exposes `exit_process` (flush, then
+  end), `command_line`, `program`, `env_get`/`env_set`/`env_all`; `crt.rs` re-exports them with
+  the string helpers (`utf16_to_utf8`, `wide`, case tables) and `flush_all`/`host_path`.
+- **`teb.rs`:** `thread_id()` gives Windows-style ids (from `0x100`, step 4) from a thread-local
+  set by `new_thread_id()`; a thread started by `CreateThread` takes its id with
+  `adopt_thread_id(id)` so the creator can return it before the thread runs.
+- **`process.rs`:** the process heap comes from `kernel32::process_heap()` (so `GetProcessHeap`
+  and the PEB agree), and the entry point runs through `kernel32::run_guarded`, so `ExitThread`
+  and `ExitProcess` work from the main thread.
+- **Locks (`sync.rs`, `park.rs`):** critical sections keep Windows' layout (`LockCount` -1 when
+  free, `OwningThread`, recursion count, spin count up to 4000); SRW locks are one word (bit 0
+  exclusive, readers in steps of 2); condition variables a generation counter (a wake wakes all
+  and each sleeper re-checks); `InitOnce` states 0/1/2; SList with a lock per header. Waiting is
+  `park::wait(addr, still_true, timeout)` on 128 address stripes with SeqCst fences, so a wake
+  between the check and the sleep is never lost.
+- **Objects (`object.rs`):** one `WAIT` mutex and one `CHANGED` condvar (notify_all); each object
+  has `ready()` and `acquire()`, and `WaitForMultipleObjects` with `bWaitAll` takes all only when
+  all are ready. Results: `WAIT_OBJECT_0 + i`, `WAIT_TIMEOUT` (0x102), `WAIT_FAILED`
+  (a mutex whose owner exits is not reported as abandoned). Named objects are found by name within the process (`ERROR_ALREADY_EXISTS` on
+  reuse).
+- **Threads (`thread.rs`):** stacks of at least 1 MiB, rounded to 64 KiB; a new thread adopts its
+  id, waits while created suspended, sets up its TEB, runs the program's TLS callbacks with
+  `DLL_THREAD_ATTACH`, runs the start routine under `run_guarded` (which runs the fiber-local
+  storage callbacks when it ends), then the TLS callbacks with `DLL_THREAD_DETACH`, and marks
+  itself done. `call_guarded`/`leave_guarded` are naked
+  System V functions that save and restore rbp, rbx, r12 to r15 and the stack pointer. FLS has
+  4,080 slots with generation numbers (odd: allocated), so a slot freed and taken again does not
+  run an old callback.
+- **Memory (`memory.rs`):** `VirtualAlloc2` honours address requirements through
+  `vm::allocate_in`; heaps put a 16-byte header with the size before each block from `malloc`;
+  private heaps track their blocks so `HeapDestroy` frees them all; `LocalAlloc`/`GlobalAlloc`
+  and ntdll's `RtlAllocateHeap` family are aliases.
+- **Files (`file.rs`):** a handle holds an fd (closed on drop when the handle owns it), the path and delete-on-close.
+  `CreateFile` dispositions 1 to 5, folders with `FILE_FLAG_BACKUP_SEMANTICS`, `O_CLOEXEC`
+  always; overlapped `ReadFile`/`WriteFile` use the OVERLAPPED offset with `pread`/`pwrite` and
+  complete at once (status, byte count, event); std-handle writes flush the C runtime's buffers
+  first, so output from both stays in order. `FindFirstFile` matches Windows wildcards
+  case-insensitively (`*.*` matches names without dots) and lists `.` and `..`. Share modes are
+  accepted and not enforced.
+- **System (`system.rs`):** calendar maths by Howard Hinnant's civil-date algorithms; local time
+  from `tm_gmtoff`; `GetSystemInfo` says x64 with the host's processor count and 64 KiB
+  allocation granularity; `GlobalMemoryStatusEx` reads the physical page count from
+  `KUSER_SHARED_DATA` when it is mapped; the version is 10.0.19041; `ExitProcess` runs the
+  program's TLS callbacks with `DLL_PROCESS_DETACH`, then ends through the C runtime.
+  `SetUnhandledExceptionFilter` hands the program's filter to `exception`.
+- **Text (`text.rs`):** `MultiByteToWideChar`/`WideCharToMultiByte` with
+  `MB_ERR_INVALID_CHARS`/`WC_ERR_INVALID_CHARS` (`ERROR_NO_UNICODE_TRANSLATION`) for UTF-8,
+  1252, Latin-1 and ASCII; `CompareString*` (ordinal exactly, linguistic approximately: letters
+  without case first, then lower before upper); `LCMapString`; en-US for every locale query;
+  `FormatMessage` with inserts, `FORMAT_MESSAGE_ALLOCATE_BUFFER`, and a table of common system
+  messages (others: error 317, as Windows answers for a message it does not have).
+- **Tests:** 17 in `kernel32/tests.rs`, and `tests/fixtures/winapi.c` → `winapi.exe` (10 KB, 64
+  kernel32 imports) run by `tests/run_example.rs`, which checks all 13 output lines and that
+  `--exit 5` ends the process with 5 through `ExitProcess`. CI runs `winapi.exe` as a step on
+  Linux and on the Mac.
+- **Verified (Linux):** 87 tests (83 unit, 4 integration) pass in debug and release; 30 runs of the
+  whole suite in a row and 45 runs of `winapi.exe` (30 release, 15 debug) without a failure;
+  clippy is clean for Linux and `x86_64-apple-darwin` (`aarch64-apple-darwin` only shows the older
+  `set_image_protection` warning); the crate still checks for Windows. **Not yet run on a Mac**
+  (no GitHub runner; see the field notes).
 
 ## Native macOS: what builds today (no Wine)
 Checked with `cargo check --target x86_64-apple-darwin` (clang standing in for Apple's C
@@ -456,17 +791,3 @@ compiler) and `aarch64-apple-darwin`:
   already default off.
 - Thread placement (`LARP_CORES`) binds only when the host reports different core classes.
   macOS ignores hard affinity, so it should have no effect there; check the log line.
-
-## Next steps, by value
-1. Download the latest Mac kit (the branch above for the free path).
-2. On the Mac (free toolkit, or CrossOver 24+ with `--crossover`): `Start on Mac.command --check-copies` (all PASS expected; the timing line says
-   what Wine's own copy costs there), then the first run: read the `host device:` lines
-   (adapter, barriers, mesh shaders, wave lanes), the once-a-minute copy line, and the memory
-   line's `translations ... MB (... MB of them pages of the run's code file)`.
-3. If D3DMetal lacks the enhanced-barrier interfaces: a legacy `ResourceBarrier` fallback in
-   `crates/larp-gpu/src/barriers.rs` (layouts map to states; buffers need state tracking).
-4. Compact always-on FPS counter (was started then dropped): reuse the sampler in
-   `crates/larp-gpu/src/overlay/perf.rs`, which already computes 1% / 0.1% lows.
-5. No-visual-cost frame ideas still open: fewer render-pass splits on Apple's tile GPU
-   (barriers between draws break Metal render encoders), and dropping `MTL_HUD_ENABLED`
-   and `LARP_PERF_OVERLAY` once measuring is done.
