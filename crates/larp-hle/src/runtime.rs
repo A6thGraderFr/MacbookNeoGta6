@@ -189,11 +189,31 @@ pub fn title() -> Title {
 /// process opts out. Process-wide, for the whole run.
 pub fn use_console_timers() {
     use windows_sys::Win32::Media::timeBeginPeriod;
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        GetCurrentProcess, PROCESS_INFORMATION_CLASS, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
         PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
-        ProcessPowerThrottling, SetProcessInformation,
+        ProcessPowerThrottling,
     };
+    // Looked up, not imported: Wine before 8.0 (the free Game Porting
+    // Toolkit build is 7.7) has no `SetProcessInformation`, and an import of
+    // it would keep `larp.exe` from loading. Only Windows 11 needs it.
+    type SetInformation = unsafe extern "system" fn(
+        windows_sys::Win32::Foundation::HANDLE,
+        PROCESS_INFORMATION_CLASS,
+        *const std::ffi::c_void,
+        u32,
+    ) -> windows_sys::core::BOOL;
+    // SAFETY: plain lookups in modules every process has loaded; the
+    // function has this signature (windows-sys' declaration of it).
+    let set_information = [c"kernelbase.dll", c"kernel32.dll"].iter().find_map(|module| unsafe {
+        let handle = GetModuleHandleA(module.as_ptr().cast());
+        if handle.is_null() {
+            return None;
+        }
+        GetProcAddress(handle, c"SetProcessInformation".as_ptr().cast())
+            .map(|f| std::mem::transmute::<_, SetInformation>(f))
+    });
     let keep = PROCESS_POWER_THROTTLING_STATE {
         Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
         ControlMask: PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
@@ -201,12 +221,9 @@ pub fn use_console_timers() {
     };
     // SAFETY: plain process settings; `keep` outlives the call.
     unsafe {
-        SetProcessInformation(
-            GetCurrentProcess(),
-            ProcessPowerThrottling,
-            (&raw const keep).cast(),
-            size_of_val(&keep) as u32,
-        );
+        if let Some(set_information) = set_information {
+            set_information(GetCurrentProcess(), ProcessPowerThrottling, (&raw const keep).cast(), size_of_val(&keep) as u32);
+        }
         timeBeginPeriod(1);
     }
 }

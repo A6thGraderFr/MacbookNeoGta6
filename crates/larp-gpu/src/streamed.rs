@@ -152,10 +152,27 @@ pub fn placed(windows: Windows, chunks: &[(usize, usize)]) {
 /// and a later read finds zeros). What each did is counted
 /// (`crate::mips::given_up`).
 fn give_up(pages: &[(usize, usize)]) {
-    use windows_sys::Win32::System::Memory::{DiscardVirtualMemory, MEM_RESET, PAGE_NOACCESS, VirtualAlloc};
+    use windows_sys::Win32::System::Memory::{MEM_RESET, PAGE_NOACCESS, VirtualAlloc};
     if pages.is_empty() {
         return;
     }
+    // Looked up, not imported: Wine before 8.0 (the free Game Porting
+    // Toolkit build is 7.7) has no `DiscardVirtualMemory`, and an import of
+    // it would keep `larp.exe` from loading; `MEM_RESET` does the same there.
+    type Discard = unsafe extern "system" fn(*mut std::ffi::c_void, usize) -> u32;
+    static DISCARD: std::sync::OnceLock<Option<Discard>> = std::sync::OnceLock::new();
+    let discard = *DISCARD.get_or_init(|| {
+        use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+        // SAFETY: plain lookups in modules every process has loaded; the
+        // function has this signature (windows-sys' declaration of it).
+        [c"kernelbase.dll", c"kernel32.dll"].iter().find_map(|module| unsafe {
+            let handle = GetModuleHandleA(module.as_ptr().cast());
+            if handle.is_null() {
+                return None;
+            }
+            GetProcAddress(handle, c"DiscardVirtualMemory".as_ptr().cast()).map(|f| std::mem::transmute::<_, Discard>(f))
+        })
+    });
     let _zone = larp_tracy::zone!("streamed: loaded textures' pages given up");
     let (mut discarded, mut reset, mut refused) = (0u64, 0u64, 0u64);
     for &(a, b) in pages {
@@ -163,7 +180,7 @@ fn give_up(pages: &[(usize, usize)]) {
         // SAFETY: committed pages of a chunk the title just placed that
         // hold only loaded textures' bytes, which are on the card now and
         // which nothing reads here again (above).
-        let done = unsafe { DiscardVirtualMemory(a as *mut _, len) } == 0;
+        let done = discard.is_some_and(|discard| unsafe { discard(a as *mut _, len) } == 0);
         if done {
             discarded += len as u64;
             continue;

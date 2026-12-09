@@ -124,16 +124,17 @@ pub fn run(
             if larp_hle::platform::mac_defaults() { ", Mac defaults on (LARP_MAC_DEFAULTS=0 turns them off)" } else { "" },
         );
         // The title's physical pages are mapped in place of placeholders
-        // (`larp_hle` xmem), which Wine has only from 9.0: said before the
-        // title fails on them, with what to use instead.
+        // (`larp_hle` xmem), which Wine has only from 9.0; older Wines (the
+        // free Game Porting Toolkit build is Wine 7.7) get plain
+        // reservations instead, released and reserved again around each
+        // view, which can lose a race with another thread's allocation.
         if let Err(missing) = larp_hle::platform::placeholders() {
             println!(
-                "host problem   this Wine ({}) lacks memory placeholders ({missing}), which the game's memory is \
-                 mapped with: it will fail to map its memory. Use Wine 9.0 or newer (CrossOver 24 or newer); \
-                 Whisky and Wine 8.0 builds cannot run it.",
+                "host note      this Wine ({}) lacks memory placeholders ({missing}): the game's memory is mapped \
+                 without them (experimental; Wine 9.0 or newer, such as CrossOver 24+, maps it the usual way)",
                 wine.version
             );
-            tracing::error!(version = %wine.version, missing, "host: this Wine lacks memory placeholders (Wine 9.0+ needed)");
+            tracing::warn!(version = %wine.version, missing, "host: no memory placeholders; the title's memory is mapped without them");
         }
     }
     larp_hle::cardmem::ask(card_budget.map(|mb| mb << 20));

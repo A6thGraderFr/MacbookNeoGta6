@@ -1,9 +1,20 @@
 # Handoff: Mac port state (December 2026)
 
-Everything is on `main` (PR 6, the translated-shader memory change and the macOS
-compatibility check, merged last). Nothing here has run on a Mac yet.
+Everything up to PR 6 is on `main`. The newest work (run without CrossOver, on the free Game
+Porting Toolkit build's Wine 7.7) is on `claude/intelligent-goodall-9g1pou`, not merged yet.
+Nothing here has run on a Mac yet.
 
-## Status in plain words (8 December 2026)
+## Status in plain words (9 December 2026)
+- **No CrossOver needed any more (newest work, branch above):** the free Wine with D3DMetal
+  is Apple's Game Porting Toolkit packaged for Homebrew
+  (`brew install --cask gcenx/wine/game-porting-toolkit`, the launcher offers it). It turned
+  out to be **Wine 7.7** with D3DMetal 3.0 (its recipe is Apple's original one, CrossOver
+  22.1.1 sources; only D3DMetal changes between toolkit versions), and larp needed Wine 9.0.
+  larp now loads and maps memory on Wine 7.7 and 8.0; see "Done (no CrossOver)". Free Wine
+  9+/11 builds (Gcenx's `wine-stable`) exist but ship no D3DMetal.
+- **"Natively" (no Wine at all) is not close:** see "Native macOS: what builds today". The
+  shader translator and file formats already build for macOS; the runtime (165k lines:
+  D3D12, Windows threads, exceptions, TLS) would have to be rewritten for Metal and macOS.
 - **Where the code is:** all work is in `main`. PRs 1, 2, 4, 5 and 6 came from
   `claude/intelligent-goodall-9g1pou`, PR 3 from `claude/adoring-pasteur-wiqe0c`, and four
   commits went straight to `main` from that second branch.
@@ -12,10 +23,9 @@ compatibility check, merged last). Nothing here has run on a Mac yet.
   **The real Windows build works:** Actions are on again and the "Mac kit" workflow builds
   `larp.exe` in release (`cargo build --release -p larp` on `windows-latest`) and packs the kit;
   it passed on `main` after PRs 4 and 5 and on every PR 6 commit (see "Verified").
-- **Does it run on a Mac:** unknown. It needs **Wine 9.0 or newer: CrossOver 24 or newer**.
-  Whisky and other Wine 7.7 / 8.0 builds cannot map the game's memory (see "macOS
-  compatibility check"); the launcher and larp now say so. The next blocker to look for is
-  whether D3DMetal offers the D3D12 interfaces larp needs (see "Unverified assumptions").
+- **Does it run on a Mac:** unknown. With the newest work it should start on the free
+  toolkit (Wine 7.7) as well as CrossOver 24+. The next blocker to look for is whether
+  D3DMetal offers the D3D12 interfaces larp needs (see "Unverified assumptions").
 - **Biggest speed change (PR 5):** game memory is copied inside the process under Wine
   instead of through Windows calls (`LARP_WINE_IN_PLACE`). On CrossOver 24 (Wine 9.0) every
   such read froze the whole game (thousands a frame); on newer CrossOver it
@@ -36,8 +46,9 @@ compatibility check, merged last). Nothing here has run on a Mac yet.
   cap stays. To get the full picture back: launcher `--textures 0`, and set
   `scaling_mode` back in F10 or delete that line from `settings.ini`. Memory may then run out
   on 8 GB.
-- **To try it:** Actions tab, latest "Mac kit" run on `main`, download `larp-mac-kit`, follow
-  `docs/macos.md` (CrossOver 24 or newer). Send back `logs/play-*.log` from the first run.
+- **To try it:** Actions tab, latest "Mac kit" run (on the branch above for the free path),
+  download `larp-mac-kit`, follow `docs/macos.md`. Send back `logs/play-*.log` from the first
+  run.
 
 ## Done
 - `crates/larp-gpu/src/platform.rs`: Wine / macOS detection (`wine_get_host_version`),
@@ -160,6 +171,68 @@ compatibility check, merged last). Nothing here has run on a Mac yet.
   (it already was on `main`); `HostShader`'s field type changed, so a cache from an older build
   is translated once more. The owner has not run the game yet: no cost there.
 
+## Done (no CrossOver: larp on Wine 7.7 / 8.0, the free Game Porting Toolkit build)
+- **What the free toolkit is.** Gcenx's Homebrew cask `game-porting-toolkit` 3.0-3 is built
+  from `apple/homebrew-apple` commit 2bc4428, whose formula is still `version "1.1"` on
+  `crossover-sources-22.1.1` (Wine 7.7); its patches add no placeholder code. The cask puts
+  `wine64` in `/Applications/Game Porting Toolkit.app/Contents/Resources/wine/bin`. Gcenx's
+  `wine-stable` (11.0) and `wine@devel` (11.2x) are upstream Wine without D3DMetal.
+- **How it was checked.** larp.exe was linked here for `x86_64-pc-windows-gnu` (stand-in
+  objects for the C++ allocator) and its import table (359 functions, 25 DLLs) compared with
+  upstream Wine 7.7's `.spec` export lists and its API-set schema
+  (`scratchpad` script, not in the repo). Six problems: `MapViewOfFile3`, `UnmapViewOfFile2`,
+  `DiscardVirtualMemory`, `SetProcessInformation` absent (the loader would refuse larp.exe);
+  `ProcessPrng` in `bcryptprimitives.dll`, which Wine has only from 9.0 (Rust's standard
+  library imports it); `RoOriginateErrorW` a stub. After the changes below every import
+  resolves but that stub, which larp no longer calls under Wine.
+- **Changes.**
+  - `platform::placeholder_calls` looks `MapViewOfFile3` / `UnmapViewOfFile2` up and probes
+    them once; `LARP_PLACEHOLDERS=0` turns them off (to try the other path on Windows).
+  - `xmem.rs` without placeholders: a physical-page reservation is a plain reservation
+    (`Physical::pieces`); mapping a view releases the reservations under its range and
+    reserves again what lies outside it (`carve`), then `MapViewOfFileEx` at the address;
+    taking a view away (`unmap_view`) reserves its range again. `join` has nothing to do. The
+    risk: in the instant a range is free, another thread's allocation can land there and that
+    mapping fails (logged `physical pages: mapping failed (no placeholders)`).
+  - `xmem.rs` `host_alloc`: Wine 7.7 ignores `VirtualAlloc2`'s address requirements (32-bit
+    and 40-bit title memory); memory placed outside them is freed and the range searched
+    with `VirtualQuery` (`search`), once-only warning.
+  - `streamed.rs` (`DiscardVirtualMemory`, `MEM_RESET` otherwise) and `runtime.rs`
+    (`SetProcessInformation`) look their function up.
+  - `platform::error` replaces `windows::core::Error::new` in `host.rs`: that calls
+    `RoOriginateErrorW`, a stub in Wine 9.0 and 10.0 as well (checked; implemented in 11.0),
+    so on CrossOver 24/25 a refused device ended the run with "unimplemented function".
+  - `mac/prng`: a no_std `bcryptprimitives.dll` (26 KB) exporting `ProcessPrng` over
+    `SystemFunction036`; its imports all exist in Wine 7.7. The workflow builds it with
+    MinGW in the pack job into `compat/`; the launcher copies it into `bin/` when the Wine
+    has no `bcryptprimitives.dll` of its own and removes it otherwise.
+  - `build.rs`: D3D12MemAlloc built with `_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR`, so its
+    `std::mutex` is made by `_Mtx_init_in_situ` (in Wine 7.7's `msvcp140`) rather than the
+    VS 17.10+ inline form only new runtimes know. Its read-write lock is an SRW lock.
+  - Launcher: the free toolkit is looked for first (`--crossover` puts CrossOver first),
+    offers the Homebrew install when no Wine is found (`brew tap`, `brew trust` if that
+    exists, `brew install --cask`), no longer refuses Wine before 9.0, checks the Wine has
+    D3DMetal (`lib/external`) and copies `redist/lib` from a mounted toolkit dmg if not.
+    Dry-run here with stub macOS tools: Wine 7.7 path (stand-in copied), Wine 9.0 path
+    (stand-in removed, D3DMetal copied from a fake dmg).
+  - `run.rs`: the placeholder line is a `host note`, not a `host problem`.
+
+## Native macOS: what builds today (no Wine)
+Checked with `cargo check --target x86_64-apple-darwin` (clang standing in for Apple's C
+compiler) and `aarch64-apple-darwin`:
+- Builds: `larp-core`, `larp-formats`, `larp-pe`, `larp-tracy`, `larp-pipeline`, `larp-shader`
+  (the 47k-line shader translator) and now `larp-game` (it used `tracing` without depending
+  on it off Windows; fixed). On aarch64 `blake3`'s C code needs Apple's SDK headers.
+- Fails: `larp-loader` (5 errors: the TLS callback section is a PE section name, SEH-based
+  console-instruction emulation, Windows path encoding), and `larp-hle`, `larp-gpu`, `larp`
+  (the `windows` crate itself does not build off Windows).
+- What a real port needs: a Metal back end for `larp-gpu` (117k lines of D3D12; Apple's Metal
+  Shader Converter can turn larp-shader's DXIL into Metal IR, so the translator could stay),
+  the title's x86-64 code run under Rosetta in an x86-64 macOS process with Windows' x64
+  calling convention on every HLE export (`extern "system"` is the System V ABI there), the
+  TEB at `gs` (macOS keeps its own thread data there), signal handlers in place of SEH, and
+  every host-Windows import the title makes. Months of work, not a switch.
+
 ## macOS compatibility check (PR 6, from Wine's source; wine-mirror tags 7.7, 8.0, 9.0, 10.0)
 - **Mapped files and the wineserver.** `server/mapping.c` `map_view` makes every view hold the
   mapping's fd (`view->fd = grab_object(mapping->fd)`); views of one file share one fd
@@ -177,18 +250,16 @@ compatibility check, merged last). Nothing here has run on a Mac yet.
   process is a local `msync(MS_ASYNC)`. A section larger than its file grows it (`grow_file`,
   sparse: `pwrite` of one byte and `ftruncate`) when the handle can write. Chunks start on 64
   KiB offsets, so every mapping lines up with macOS's 16 KiB pages under Rosetta.
-- **Wine 9.0 or newer is required.** The title's memory (`larp-hle` xmem) is reserved with
+- **Wine 9.0 or newer was required (no longer: see "Done (no CrossOver)").** The title's memory (`larp-hle` xmem) is reserved with
   `VirtualAlloc2` (`MEM_RESERVE_PLACEHOLDER`, address requirements) and its physical pages
   mapped with `MapViewOfFile3` (`MEM_REPLACE_PLACEHOLDER`), split and joined with
   `MEM_PRESERVE_PLACEHOLDER` / `MEM_COALESCE_PLACEHOLDERS`. Wine 9.0 and 10.0 have all of it.
   Wine 8.0 (CrossOver 23) has no placeholder support in `ntdll` and ignores extended
   parameters in `NtMapViewOfSectionEx`. Wine 7.7 (Whisky, Apple's first toolkit) ignores every
   extended parameter of `NtAllocateVirtualMemoryEx` and does not export `MapViewOfFile3` or
-  `UnmapViewOfFile2` at all. Added: the launcher reads the CrossOver version (`Info.plist`,
-  24 or newer) or `wine --version` (9 or newer) and stops on an older one (`LARP_ANY_WINE=1`
-  starts anyway); larp tries a placeholder reservation and a section view replacing it at
-  start (`platform::placeholders`, the export looked up first) and prints `host problem` with
-  what is missing. Docs no longer offer Whisky.
+  `UnmapViewOfFile2` at all. Added then: the launcher stopped on a Wine before 9.0 and larp
+  printed `host problem`; both are gone now that larp maps memory without placeholders there
+  (the launcher still reads the version; larp still probes and prints a `host note`).
 - **CPU under Rosetta.** No compile-time CPU flags (`.cargo/config.toml`, workflow); the one
   AVX2 routine in larp (`shadow.rs` `changed_runs_avx2`) is behind `is_x86_feature_detected!`.
   The title itself is built for Zen 2: larp now prints `host problem` at start when the CPU
@@ -264,7 +335,19 @@ compatibility check, merged last). Nothing here has run on a Mac yet.
   `larp-shader` unit tests pass on Linux. Nothing of PR 6 has run under Wine or on a Mac,
   including the placeholder probe and the CPU line.
 
+- No CrossOver work: `cargo check` of the workspace (all targets) and of `larp-gpu` /
+  `larp-hle` with `diagnostics --tests` pass with only the old warnings; clippy is clean on
+  the changed lines. A linked larp.exe's imports all resolve against upstream Wine 7.7's
+  export lists (above). The `bcryptprimitives.dll` stand-in builds and exports `ProcessPrng`.
+  Launcher dry runs pass. Nothing of it has run under Wine or on a Mac.
+
 ## Unverified assumptions
+- No CrossOver work: that the toolkit's CrossOver 22.1.1 Wine exports what upstream 7.7 does
+  (it is a patched fork; the check used upstream's lists); that D3DMetal 3.0's `d3d12.dll`
+  works with larp the way CrossOver's does; that `FILE_MAP_WRITE` views and plain
+  reservations behave in Wine 7.7 as in Windows; that the toolkit dmg's D3DMetal is in
+  `redist/lib` (GPTK 2's layout); that `brew trust` is what newer Homebrew asks for third-party
+  taps (Sikarugir's instructions use it).
 - PR 6: that CrossOver's Wine keeps upstream's mapping code (above); that
   `FILE_FLAG_DELETE_ON_CLOSE` with a mapped file deletes it at exit there as upstream does;
   which Wine Apple's Game Porting Toolkit 2/3 builds on (the launcher reads `wine --version`
@@ -288,8 +371,8 @@ compatibility check, merged last). Nothing here has run on a Mac yet.
   macOS ignores hard affinity, so it should have no effect there; check the log line.
 
 ## Next steps, by value
-1. Download the latest Mac kit from `main` (the workflow builds; nothing to fix there).
-2. On the Mac (CrossOver 24 or newer): `Start on Mac.command --check-copies` (all PASS expected; the timing line says
+1. Download the latest Mac kit (the branch above for the free path).
+2. On the Mac (free toolkit, or CrossOver 24+ with `--crossover`): `Start on Mac.command --check-copies` (all PASS expected; the timing line says
    what Wine's own copy costs there), then the first run: read the `host device:` lines
    (adapter, barriers, mesh shaders, wave lanes), the once-a-minute copy line, and the memory
    line's `translations ... MB (... MB of them pages of the run's code file)`.

@@ -57,6 +57,11 @@ fn main() {
         .cpp(true)
         .std("c++17")
         .include("d3d12ma")
+        // `std::mutex` made by `_Mtx_init_in_situ`, not the constexpr
+        // constructor of Visual Studio 17.10 and newer, which only
+        // `msvcp140.dll` of the same age understands: Wine's older runtimes
+        // (the free Game Porting Toolkit build's Wine 7.7) do not.
+        .define("_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR", None)
         .file("d3d12ma/D3D12MemAlloc.cpp")
         .file("d3d12ma/shim.cpp")
         .warnings(false)

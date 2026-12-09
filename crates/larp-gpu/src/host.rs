@@ -2347,7 +2347,7 @@ fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<()> {
         device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS12, (&raw mut options).cast(), size_of_val(&options) as u32)
     };
     if let Err(e) = res {
-        return Err(windows::core::Error::new(
+        return Err(crate::platform::error(
             e.code(),
             &format!("CheckFeatureSupport(D3D12_OPTIONS12) failed, so enhanced barriers could not be queried: {e}"),
         ));
@@ -2366,13 +2366,13 @@ fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<()> {
              the default on a Mac; =require refuses such an adapter)"
         );
     } else if !options.EnhancedBarriersSupported.as_bool() {
-        return Err(windows::core::Error::new(
+        return Err(crate::platform::error(
             DXGI_ERROR_UNSUPPORTED,
             "the adapter reports D3D12_OPTIONS12.EnhancedBarriersSupported = false, which the layer requires",
         ));
     }
     device.cast::<ID3D12Device10>().map_err(|e| {
-        windows::core::Error::new(
+        crate::platform::error(
             e.code(),
             "the host device is no ID3D12Device10 (D3D12 enhanced barriers: a texture made in a layout), which the \
              layer requires",
@@ -2382,7 +2382,7 @@ fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<()> {
         .cast::<ID3D12GraphicsCommandList7>()
         .map(drop)
         .map_err(|e| {
-            windows::core::Error::new(
+            crate::platform::error(
                 e.code(),
                 "the host device's command lists are no ID3D12GraphicsCommandList7 (D3D12 enhanced barriers), \
                  which the layer requires",

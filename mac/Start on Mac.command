@@ -1,17 +1,18 @@
 #!/bin/bash
 # larp on a Mac (Apple silicon): starts bin/larp.exe through Wine with Apple's
-# D3DMetal (CrossOver 24 or newer, or another Wine 9.0+ with D3DMetal), with
-# settings for a low-memory Mac such as the 8 GB MacBook Neo. Whisky and other
-# Wine 7.7 / 8.0 builds cannot run it (no memory placeholders).
+# D3DMetal, with settings for a low-memory Mac such as the 8 GB MacBook Neo.
+# No CrossOver needed: the free Game Porting Toolkit build (Wine 7.7 with
+# D3DMetal 3.0, installed with Homebrew; this offers to install it) is used
+# first. CrossOver 24 or newer works too, and Whisky.
 #
 # Double-click it in Finder (first time: right-click > Open). Options:
+#   --crossover      use CrossOver even when the free toolkit is installed
 #   --pick-game      choose the game folder again
 #   --textures N     texture detail: 0 full, 1, 2 (default), 3 = lowest
 #   --series-x       act as a Series X (needs far more memory; not for 8 GB)
 #   --no-hud         no Metal performance HUD
 #   --check-copies   test larp's in-process memory copy under this Wine, then stop
-# Environment: LARP_WINE=/path/to/wine to use a particular Wine;
-#              LARP_ANY_WINE=1 starts even with a Wine older than 9.0.
+# Environment: LARP_WINE=/path/to/wine to use a particular Wine.
 #
 # Experimental. Expect crashes; logs go to logs/ beside this file.
 
@@ -26,8 +27,10 @@ CONSOLE=series-s
 HUD=1
 PICK=0
 CHECK=0
+PREFER_CX=0
 while [ $# -gt 0 ]; do
   case "$1" in
+    --crossover) PREFER_CX=1 ;;
     --pick-game) PICK=1 ;;
     --check-copies) CHECK=1 ;;
     --textures) shift; TEXTURES="${1:-2}" ;;
@@ -68,54 +71,116 @@ LARP_EXE="$HERE/bin/larp.exe"
 [ -d "$HERE/bin/shader-replace" ] || die "bin/shader-replace is missing; use the whole Mac kit zip."
 
 # --- Wine with D3DMetal ----------------------------------------------------
+# The free toolkit build first (no CrossOver); CrossOver first with --crossover.
+GPTK_APPS=("/Applications/Game Porting Toolkit.app" "$HOME/Applications/Game Porting Toolkit.app")
+find_crossover() {
+  for app in "/Applications/CrossOver.app" "$HOME/Applications/CrossOver.app"; do
+    if [ -x "$app/Contents/SharedSupport/CrossOver/bin/wine" ]; then
+      CX_APP="$app"; WINE="$app/Contents/SharedSupport/CrossOver/bin/wine"; KIND=crossover; return 0
+    fi
+  done
+  return 1
+}
+find_free() {
+  for w in \
+    "${GPTK_APPS[0]}/Contents/Resources/wine/bin/wine64" \
+    "${GPTK_APPS[1]}/Contents/Resources/wine/bin/wine64" \
+    "$HOME/Library/Application Support/com.isaacmarovitz.Whisky/Libraries/Wine/bin/wine64" \
+    "/usr/local/opt/game-porting-toolkit/bin/wine64"; do
+    if [ -x "$w" ]; then WINE="$w"; KIND=wine; return 0; fi
+  done
+  return 1
+}
+find_other() {
+  for w in \
+    "/Applications/Wine Stable.app/Contents/Resources/wine/bin/wine" \
+    "/Applications/Wine Devel.app/Contents/Resources/wine/bin/wine" \
+    "$(command -v wine64 2>/dev/null)" "$(command -v wine 2>/dev/null)"; do
+    if [ -n "$w" ] && [ -x "$w" ]; then WINE="$w"; KIND=wine; return 0; fi
+  done
+  return 1
+}
 WINE="${LARP_WINE:-}"
 KIND=custom
 CX_APP=""
 if [ -z "$WINE" ]; then
-  for app in "/Applications/CrossOver.app" "$HOME/Applications/CrossOver.app"; do
-    if [ -x "$app/Contents/SharedSupport/CrossOver/bin/wine" ]; then
-      CX_APP="$app"; WINE="$app/Contents/SharedSupport/CrossOver/bin/wine"; KIND=crossover; break
-    fi
-  done
+  if [ "$PREFER_CX" = 1 ]; then
+    find_crossover || find_free || find_other
+  else
+    find_free || find_crossover || find_other
+  fi
 fi
 if [ -z "$WINE" ]; then
-  for w in \
-    "/Applications/Game Porting Toolkit.app/Contents/Resources/wine/bin/wine64" \
-    "$HOME/Library/Application Support/com.isaacmarovitz.Whisky/Libraries/Wine/bin/wine64" \
-    "/usr/local/opt/game-porting-toolkit/bin/wine64" \
-    "$(command -v wine64 2>/dev/null)" "$(command -v wine 2>/dev/null)"; do
-    if [ -n "$w" ] && [ -x "$w" ]; then WINE="$w"; KIND=wine; break; fi
-  done
+  say "No Wine with D3DMetal found."
+  echo "The free one is Apple's Game Porting Toolkit (Wine 7.7 with D3DMetal 3.0), packaged by Gcenx for Homebrew."
+  if command -v brew >/dev/null 2>&1; then
+    printf 'Install it now with Homebrew (about 1 GB)? [y/N] '; read -r a
+    case "$a" in
+      y|Y)
+        brew tap gcenx/wine || die "Could not add the gcenx/wine tap."
+        brew trust gcenx/wine >/dev/null 2>&1 || true
+        brew install --cask gcenx/wine/game-porting-toolkit || die "Homebrew could not install game-porting-toolkit."
+        find_free || die "The toolkit installed, but its wine64 was not found in /Applications/Game Porting Toolkit.app."
+        ;;
+      *) die "A Wine with D3DMetal is needed. Free: brew install --cask gcenx/wine/game-porting-toolkit (or CrossOver 24+)." ;;
+    esac
+  else
+    die "A Wine with D3DMetal is needed. Install Homebrew (brew.sh), then: brew install --cask gcenx/wine/game-porting-toolkit (free). Or CrossOver 24 or newer."
+  fi
 fi
-[ -n "$WINE" ] || die "No Wine with D3DMetal found. Install CrossOver 24 or newer (codeweavers.com, free trial), or set LARP_WINE to a Wine 9.0+ with D3DMetal."
 say "Wine: $WINE ($KIND)"
 
-# Wine 9.0 or newer: the game's memory is mapped with memory placeholders
-# (VirtualAlloc2 MEM_RESERVE_PLACEHOLDER, MapViewOfFile3), which Wine 8.0
-# refuses and Wine 7.7 does not have at all. CrossOver 24 is Wine 9.0.
-too_old() {
-  if [ "${LARP_ANY_WINE:-0}" = 1 ]; then
-    echo "Warning: $1 is older than Wine 9.0; starting anyway (LARP_ANY_WINE=1)."
-    return
-  fi
-  die "$1 cannot run the game: it lacks the memory placeholders larp maps the game's memory with (Wine 9.0 and newer have them). Install CrossOver 24 or newer. LARP_ANY_WINE=1 starts anyway."
-}
+# Wine 9.0 or newer maps the game's memory with memory placeholders
+# (MapViewOfFile3); older ones (the free toolkit's 7.7, CrossOver 22 and 23)
+# get plain reservations instead, and lack bcryptprimitives.dll, which
+# larp.exe's Rust runtime imports: the kit's stand-in (compat/) goes next to
+# larp.exe for them.
+OLD_WINE=0
 if [ "$KIND" = crossover ]; then
   CX_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$CX_APP/Contents/Info.plist" 2>/dev/null)"
   case "${CX_VERSION%%.*}" in
-    ''|*[!0-9]*) echo "Note: could not read CrossOver's version; it must be 24 or newer." ;;
-    *) [ "${CX_VERSION%%.*}" -ge 24 ] || too_old "CrossOver $CX_VERSION" ;;
+    ''|*[!0-9]*) echo "Note: could not read CrossOver's version." ;;
+    *) echo "CrossOver $CX_VERSION"; [ "${CX_VERSION%%.*}" -ge 24 ] || OLD_WINE=1 ;;
   esac
 else
   WINE_VERSION="$(WINEDEBUG=-all "$WINE" --version 2>/dev/null | head -n 1)"
   WINE_MAJOR="$(printf '%s' "$WINE_VERSION" | sed -n 's/^wine-\([0-9][0-9]*\)\..*/\1/p')"
-  if [ -z "$WINE_MAJOR" ]; then
-    echo "Note: could not read this Wine's version (${WINE_VERSION:-no answer}); it must be 9.0 or newer."
-  elif [ "$WINE_MAJOR" -lt 9 ]; then
-    too_old "This Wine ($WINE_VERSION)"
-  else
-    echo "$WINE_VERSION"
+  echo "${WINE_VERSION:-Wine version unknown}"
+  if [ -n "$WINE_MAJOR" ] && [ "$WINE_MAJOR" -lt 9 ]; then OLD_WINE=1; fi
+  # D3DMetal is in the Wine's lib/external (the toolkit's layout).
+  WINE_LIB="$(cd "$(dirname "$WINE")/.." && pwd)/lib"
+  if [ ! -e "$WINE_LIB/external/D3DMetal.framework" ] && [ ! -e "$WINE_LIB/external/libd3dshared.dylib" ]; then
+    GPTK_DMG="$(ls -d /Volumes/*/redist/lib 2>/dev/null | head -n 1)"
+    if [ -n "$GPTK_DMG" ] && [ -d "$GPTK_DMG/external" ]; then
+      say "D3DMetal is not in this Wine; copying it from the mounted toolkit ($GPTK_DMG)"
+      ditto "$GPTK_DMG" "$WINE_LIB" || die "Could not copy D3DMetal into $WINE_LIB."
+    else
+      echo "Warning: no D3DMetal in this Wine ($WINE_LIB/external). Without it the game's Direct3D 12 goes"
+      echo "through vkd3d, which lacks what it needs. Download the Game Porting Toolkit from"
+      echo "developer.apple.com/games (free Apple account), open its .dmg, and start this again: it copies"
+      echo "redist/lib into the Wine for you."
+    fi
   fi
+fi
+# Whether this Wine has its own bcryptprimitives.dll: asked of its files where
+# they can be seen, else read from its version.
+NEED_PRNG="$OLD_WINE"
+PE_DIR="$(cd "$(dirname "$WINE")/.." && pwd)/lib/wine/x86_64-windows"
+if [ -d "$PE_DIR" ]; then
+  if [ -e "$PE_DIR/bcryptprimitives.dll" ]; then NEED_PRNG=0; else NEED_PRNG=1; fi
+fi
+if [ "$OLD_WINE" = 1 ]; then
+  echo "Note: Wine before 9.0: no memory placeholders, so larp maps the game's memory without them (experimental)."
+fi
+COMPAT_DLL="$HERE/compat/bcryptprimitives.dll"
+if [ "$NEED_PRNG" = 1 ]; then
+  if [ -f "$COMPAT_DLL" ]; then
+    cp -f "$COMPAT_DLL" "$HERE/bin/" || die "Could not copy compat/bcryptprimitives.dll into bin/."
+  else
+    die "compat/bcryptprimitives.dll is missing from this kit; this Wine needs it. Download the newest Mac kit."
+  fi
+else
+  rm -f "$HERE/bin/bcryptprimitives.dll"
 fi
 
 PREFIX_ARGS=()

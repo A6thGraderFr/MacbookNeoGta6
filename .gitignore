@@ -2,3 +2,4 @@
 **/*.rs.bk
 
 tools/*/target
+mac/prng/target

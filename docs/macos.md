@@ -12,14 +12,24 @@ and the `.rpf` archives). This repository contains none.
 
 - An Apple silicon Mac on **macOS 15.4 or newer** (Rosetta runs AVX2 code from there).
 - **Rosetta 2** (the launcher offers to install it).
-- A Wine **9.0 or newer** with Apple's **D3DMetal**: **CrossOver 24 or newer** (free trial; the
-  newest is best). Newer D3DMetal (GPTK 3/4) matters too: larp needs DirectX 12 Ultimate
-  features. **Whisky cannot run it**, nor anything on Wine 7.7 or 8.0 (CrossOver 22/23, Apple's
-  first toolkit): the game's memory is mapped with memory placeholders (`VirtualAlloc2`
-  `MEM_RESERVE_PLACEHOLDER`, `MapViewOfFile3`), which Wine has only from 9.0 (checked in Wine's
-  source: 7.7 does not export `MapViewOfFile3`, 8.0 refuses the placeholder). The launcher
-  reads the Wine version and stops on an older one (`LARP_ANY_WINE=1` starts anyway); larp
-  tries a placeholder at start and prints `host problem` if it fails.
+- A Wine with Apple's **D3DMetal**. **No CrossOver needed**: the free one is Apple's **Game
+  Porting Toolkit**, packaged for Homebrew by Gcenx:
+  `brew install --cask gcenx/wine/game-porting-toolkit` (the launcher offers to run this when
+  it finds no Wine; it installs `/Applications/Game Porting Toolkit.app`). That build is
+  **Wine 7.7 with D3DMetal 3.0** (its Wine comes from Apple's original toolkit recipe,
+  CrossOver 22.1.1 sources; only D3DMetal is new). CrossOver 24 or newer works too and is
+  used with `--crossover`; Whisky (also Wine 7.7, with D3DMetal) should work the same way (untested).
+  Newer D3DMetal matters: larp needs DirectX 12 Ultimate features.
+- On a Wine older than 9.0, larp runs **without memory placeholders** (experimental): the
+  game's physical memory is normally mapped with `MEM_RESERVE_PLACEHOLDER` and `MapViewOfFile3`,
+  which Wine has only from 9.0. Instead each reservation is a plain one, released and reserved
+  again around each view; in the instant between, another thread's allocation could land
+  there and that mapping fails. larp prints a `host note` line saying which way it maps.
+  The launcher also puts `compat/bcryptprimitives.dll` next to `larp.exe` for such a Wine
+  (Rust's runtime imports `ProcessPrng` from it, and Wine before 9.0 has no such DLL).
+- If the Wine has no D3DMetal (`lib/external/D3DMetal.framework`), the launcher says so; open
+  Apple's Game Porting Toolkit `.dmg` (developer.apple.com/games, free Apple account) and
+  start the launcher again: it copies the dmg's `redist/lib` into that Wine.
 - About 30 GB free disk space (shader cache and macOS swap).
 
 ## Steps
@@ -32,7 +42,8 @@ and the `.rpf` archives). This repository contains none.
    Mac that can take an hour or more. Leave the window visible: D3DMetal can hang if the
    game window is hidden.
 
-Options (run from Terminal): `./Start\ on\ Mac.command --textures 3` for the lowest textures,
+Options (run from Terminal): `--crossover` to use CrossOver even when the free toolkit is
+installed, `./Start\ on\ Mac.command --textures 3` for the lowest textures,
 `--pick-game` to choose the game folder again, `--no-hud` to hide Apple's performance HUD,
 `--check-copies` to test larp's in-process memory copy under your Wine without starting the
 game (it prints PASS or FAIL per check and how long Wine's own copy takes; the output is also
@@ -159,7 +170,10 @@ Logs are in `logs/` beside the launcher. Look for:
 
 | Log says | Meaning |
 |---|---|
-| `host problem   this Wine (...) lacks memory placeholders` | Wine older than 9.0: install CrossOver 24 or newer. |
+| `host note      this Wine (...) lacks memory placeholders` | Wine older than 9.0 (the free toolkit): the game's memory is mapped without them. Expected there. |
+| `physical pages: mapping failed (no placeholders)` | On such a Wine, another allocation took the spot in the instant a view was moved. Report it; CrossOver 24+ avoids it. |
+| a dialog or log line that `bcryptprimitives.dll` is missing | Wine before 9.0 without the kit's stand-in: use the launcher (it copies `compat/bcryptprimitives.dll` into `bin/`). |
+| `unimplemented function ...` | This Wine lacks a function larp calls: send the log line. |
 | `host problem   the CPU (or Rosetta) reports no AVX2...` | macOS older than 15, or started without `ROSETTA_ADVERTISE_AVX=1` (use the launcher). |
 | `skipping adapter` / `no ID3D12Device10` | This D3DMetal lacks enhanced barriers: try a newer CrossOver / GPTK. |
 | `host device: mesh shaders supported=false` | No mesh shaders: much of the world will not draw. |
