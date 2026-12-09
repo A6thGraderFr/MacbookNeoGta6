@@ -315,7 +315,77 @@ impl Section {
 unsafe fn map_fd(at: usize, len: usize, prot: i32, flags: i32, fd: RawFd, offset: libc::off_t) -> Result<usize, VmError> {
     // SAFETY: the caller's range when fixed; otherwise a hint.
     let p = unsafe { libc::mmap(at as *mut libc::c_void, len, prot, flags, fd, offset) };
-    if p == libc::MAP_FAILED { Err(last_error()) } else { Ok(p as usize) }
+    if p != libc::MAP_FAILED {
+        return Ok(p as usize);
+    }
+    let err = std::io::Error::last_os_error();
+    #[cfg(not(target_os = "linux"))]
+    if flags & libc::MAP_PRIVATE != 0 && err.raw_os_error() == Some(libc::EINVAL) {
+        // macOS will not map a shared-memory object copy-on-write.
+        // SAFETY: the caller's guarantee, passed on.
+        return unsafe { map_copy(at, len, prot, flags, fd, offset) };
+    }
+    Err(vm_error(&err))
+}
+
+/// A copy-on-write view made by hand: private pages filled from a
+/// shared view of the same range. Unlike a real one it is a snapshot:
+/// pages it has not written do not follow later writes to the section.
+///
+/// # Safety
+/// As [`map_fd`].
+#[cfg_attr(target_os = "linux", allow(dead_code))] // Linux maps them for real; tested there anyway
+unsafe fn map_copy(at: usize, len: usize, prot: i32, flags: i32, fd: RawFd, offset: libc::off_t) -> Result<usize, VmError> {
+    // SAFETY: a fresh read-only shared view, wherever the kernel puts it.
+    let source = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_SHARED, fd, offset) };
+    if source == libc::MAP_FAILED {
+        return Err(last_error());
+    }
+    let fixed = flags & libc::MAP_FIXED;
+    // SAFETY: the caller's range when fixed; otherwise a hint.
+    let view = unsafe {
+        libc::mmap(
+            at as *mut libc::c_void,
+            len,
+            libc::PROT_READ | libc::PROT_WRITE,
+            fixed | libc::MAP_PRIVATE | libc::MAP_ANON,
+            -1,
+            0,
+        )
+    };
+    let result = if view == libc::MAP_FAILED {
+        Err(last_error())
+    } else {
+        // SAFETY: both mappings are `len` bytes, readable and writable
+        // respectively, and distinct.
+        unsafe { std::ptr::copy_nonoverlapping(source.cast::<u8>(), view.cast::<u8>(), len) };
+        // SAFETY: the view just made.
+        if unsafe { libc::mprotect(view, len, prot) } == 0 {
+            Ok(view as usize)
+        } else {
+            let e = last_error();
+            // SAFETY: the view just made; a fixed one goes back to reserved
+            // address space so the caller's range stays held.
+            unsafe {
+                if fixed != 0 {
+                    libc::mmap(
+                        view,
+                        len,
+                        libc::PROT_NONE,
+                        libc::MAP_FIXED | libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE,
+                        -1,
+                        0,
+                    );
+                } else {
+                    libc::munmap(view, len);
+                }
+            }
+            Err(e)
+        }
+    };
+    // SAFETY: the source view, done with.
+    unsafe { libc::munmap(source, len) };
+    result
 }
 
 /// Unmaps the view at `base` (`UnmapViewOfFile2`): with

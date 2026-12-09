@@ -77,6 +77,25 @@ fn copy_on_write_views_keep_their_writes() {
 }
 
 #[test]
+fn hand_made_copy_on_write_views_start_as_the_section() {
+    // The path macOS takes for shared-memory sections, tried everywhere.
+    let section = Section::new(0x2_0000, PAGE_READWRITE).unwrap();
+    let shared = section.map(None, 0, 0, PAGE_READWRITE, false).unwrap();
+    write(shared + 0x1_0010, 7);
+    // SAFETY: a hinted (not fixed) mapping of our own section.
+    let copy = unsafe {
+        super::map_copy(0, 0x2_0000, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE, section.raw_fd(), 0)
+    }
+    .unwrap();
+    assert_eq!(read(copy + 0x1_0010), 7);
+    write(copy + 0x1_0010, 8);
+    assert_eq!(read(shared + 0x1_0010), 7);
+    // SAFETY: the copy just made, outside the table.
+    unsafe { libc::munmap(copy as *mut libc::c_void, 0x2_0000) };
+    unmap(shared, false).unwrap();
+}
+
+#[test]
 fn protection_of_views_changes_like_memory() {
     let section = Section::new(0x2_0000, PAGE_READWRITE).unwrap();
     let view = section.map(None, 0, 0, PAGE_READWRITE, false).unwrap();

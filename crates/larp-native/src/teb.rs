@@ -281,6 +281,10 @@ pub fn thread_id() -> usize {
 /// `teb` must outlive its use on this thread (drop it, or [`uninstall`],
 /// before it goes). On Linux nothing else of the process may use `gs`.
 pub unsafe fn install(teb: &Teb) {
+    // Title code faults into the signal handlers, which need the room.
+    if let Err(e) = crate::exception::signal::ensure_alt_stack() {
+        tracing::warn!("no signal stack for a title thread: {e}");
+    }
     set_gs(teb.address, teb.tls_array);
     CURRENT.with(|c| c.set(teb.address));
 }

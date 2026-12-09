@@ -224,9 +224,12 @@ Nothing here has run on a Mac yet.
 The Windows platform larp's runtime and the title's code stand on, rebuilt over POSIX, for an
 x86-64 macOS process (Rosetta runs it on Apple silicon). Linux x86-64 shares the code, so it is
 built and tested here; it compiles and assembles for `x86_64-apple-darwin` (checked from
-Linux). 40 tests, 0 failures in 400 runs (debug and release, parallel and one at a time).
-CI (`.github/workflows/native.yml`) also runs them on an Apple silicon Mac under Rosetta: the
-first run passed all but anonymous sections (`shm_open` refuses `O_CLOEXEC` on macOS; fixed).
+Linux). 42 tests, 0 failures in 200 stress runs (debug, 16 threads) and in release.
+CI (`.github/workflows/native.yml`) also runs them on an Apple silicon Mac under Rosetta. Its
+first runs found three platform differences, all fixed: `shm_open` refuses `O_CLOEXEC` on
+macOS; macOS will not map shared memory copy-on-write (such views are now private copies);
+Rust's 8 KiB per-thread signal stack is too small for a debug build's fault handler on Linux
+(threads that can fault get 128 KiB: `exception::signal::ensure_alt_stack`).
 - `vm`: `VirtualAlloc`/`Free`/`Protect`/`Query` over `mmap`, guard pages, write watching,
   placeholders, address requirements.
 - `section`: file mappings over `memfd`/`shm_open`, views into placeholders (`xmem`'s shape).

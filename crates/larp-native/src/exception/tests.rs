@@ -30,11 +30,21 @@ fn capture_and_restore_return_twice() {
 }
 
 static FIXED_PAGE: AtomicU64 = AtomicU64::new(0);
+static SMALL_STACK_PAGE: AtomicU64 = AtomicU64::new(0);
 
 fn fix_the_page(pointers: &mut ExceptionPointers) -> i32 {
+    fix(pointers, &FIXED_PAGE)
+}
+
+fn fix_the_small_stack_page(pointers: &mut ExceptionPointers) -> i32 {
+    fix(pointers, &SMALL_STACK_PAGE)
+}
+
+/// Makes the page in `slot` writable if the fault is a write to it.
+fn fix(pointers: &mut ExceptionPointers, slot: &AtomicU64) -> i32 {
     // SAFETY: the dispatcher's records.
     let record = unsafe { &*pointers.record };
-    let page = FIXED_PAGE.load(Ordering::SeqCst);
+    let page = slot.load(Ordering::SeqCst);
     if record.code == STATUS_ACCESS_VIOLATION && page != 0 && record.information[1] & !0xfff == page {
         let _ = vm::protect(page as usize, 0x1000, vm::PAGE_READWRITE);
         return EXCEPTION_CONTINUE_EXECUTION;
@@ -199,4 +209,44 @@ fn integer_division_by_zero_is_reported_as_windows_does() {
     assert_eq!(result, 0xdead);
     assert_eq!(SEEN.load(Ordering::SeqCst), 1);
     assert!(remove_vectored_handler(id));
+}
+
+#[test]
+fn the_handler_gets_room_on_threads_with_small_signal_stacks() {
+    // Rust gives threads 8 KiB of signal stack on most x86-64 machines; a
+    // debug build's handler needs more (CI crashed so).
+    std::thread::spawn(|| {
+        const SMALL: usize = 8192;
+        // SAFETY: a small signal stack of this thread's own, which stays
+        // mapped (leaked) since it is switched away from below.
+        unsafe {
+            let at = libc::mmap(
+                std::ptr::null_mut(),
+                SMALL,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANON,
+                -1,
+                0,
+            );
+            assert_ne!(at, libc::MAP_FAILED);
+            let small = libc::stack_t { ss_sp: at, ss_flags: 0, ss_size: SMALL };
+            assert_eq!(libc::sigaltstack(&small, std::ptr::null_mut()), 0);
+        }
+        signal::install().unwrap();
+        // SAFETY: reads this thread's signal stack.
+        let mut now: libc::stack_t = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::sigaltstack(std::ptr::null(), &mut now) }, 0);
+        assert!(now.ss_size >= 64 * 1024);
+
+        let page = vm::allocate(0, 0x1000, vm::MEM_RESERVE | vm::MEM_COMMIT, vm::PAGE_NOACCESS).unwrap();
+        SMALL_STACK_PAGE.store(page as u64, Ordering::SeqCst);
+        let id = add_vectored_handler(true, VectoredHandler::Host(fix_the_small_stack_page));
+        // SAFETY: faults once; the handler makes the page writable.
+        unsafe { std::ptr::write_volatile((page + 0x20) as *mut u32, 7) };
+        assert!(remove_vectored_handler(id));
+        SMALL_STACK_PAGE.store(0, Ordering::SeqCst);
+        vm::release(page).unwrap();
+    })
+    .join()
+    .unwrap();
 }

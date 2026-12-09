@@ -9,15 +9,18 @@ title's code expects by itself, on POSIX.
 **State (9 December 2026): the bottom layers exist and are tested; the game does not run
 natively yet.** They are built and tested on Linux x86-64, which shares the code (only the `gs`
 set-up and the signal-context layout differ), and **CI runs the same tests on an Apple
-silicon Mac, as an x86-64 program under Rosetta**: the first run there passed everything but
-anonymous sections (macOS' `shm_open` refuses `O_CLOEXEC`), which is fixed.
+silicon Mac, as an x86-64 program under Rosetta**. The first CI runs found three platform
+differences, all fixed: macOS' `shm_open` refuses `O_CLOEXEC`; macOS will not map a
+shared-memory object copy-on-write (those views are now private copies); and Rust gives each
+thread an 8 KiB signal stack on most x86-64 Linux machines, which a debug build's fault handler
+overflows (threads that can fault now get 128 KiB of their own).
 
 ## What is done: `crates/larp-native`
 
 | Layer | File | What it gives | Tests |
 |---|---|---|---|
 | Virtual memory | `src/vm.rs` | `VirtualAlloc`/`VirtualFree`/`VirtualProtect`/`VirtualQuery` semantics over `mmap`/`mprotect`: 64 KiB reservations, commit/decommit (decommitted pages read back as zeros), per-page protections, guard pages, write watching (`GetWriteWatch`, `ResetWriteWatch`), placeholders (split, coalesce, replace), `MEM_RESET`, address-range requirements; NTSTATUS and Win32 error codes | 13 |
-| Sections | `src/section.rs` | `CreateFileMapping`/`MapViewOfFile3`/`UnmapViewOfFile2`: pagefile-backed sections (`memfd_create` on Linux, unlinked `shm_open` on macOS) or file-backed ones; views anywhere, at an address, or in place of a placeholder (one `mmap(MAP_FIXED)`), copy-on-write views, unmapping back to a placeholder. This is the shape of `xmem`'s physical memory | 7 |
+| Sections | `src/section.rs` | `CreateFileMapping`/`MapViewOfFile3`/`UnmapViewOfFile2`: pagefile-backed sections (`memfd_create` on Linux, unlinked `shm_open` on macOS) or file-backed ones; views anywhere, at an address, or in place of a placeholder (one `mmap(MAP_FIXED)`), copy-on-write views (on macOS a pagefile-backed section's are private copies), unmapping back to a placeholder. This is the shape of `xmem`'s physical memory | 7 |
 | Image mapper | `src/image.rs` | maps a PE32+ exe/DLL: preferred base or anywhere, sections copied, base relocations, every import bound through a callback (delay imports too), section protections, exports, the TLS template, function-table registration (`RtlLookupFunctionEntry`, `RtlPcToFileHeader`) | 8 |
 | Threads | `src/teb.rs` | TEB and PEB, `gs` set up so the title finds them (Linux: `arch_prctl(ARCH_SET_GS)`; macOS: the two TSD slots Apple reserves for Windows code, which sit at `gs:[0x30]` and `gs:[0x58]`, as Wine does), static TLS per thread (the exe takes index 0 as on Windows), TLS callbacks on thread start/end, `TlsAlloc`/`TlsGetValue`/`TlsSetValue` with expansion slots, `GetLastError`, title threads | 2 |
 | Process start | `src/process.rs` | starts a title as Windows starts a process: maps the exe, makes the PEB, gives its static TLS index 0, installs the fault handlers, maps `KUSER_SHARED_DATA`, then runs the TLS callbacks with `DLL_PROCESS_ATTACH` and the entry point on a thread with the stack the exe reserves | 1 |
@@ -105,6 +108,12 @@ CC_x86_64_apple_darwin=clang cargo clippy --target x86_64-apple-darwin -p larp-n
 - **Locks in the signal handler:** the handler takes the memory table's lock to settle a
   write-watch fault. A fault while the same thread holds that lock would deadlock; nothing in
   `vm` touches title memory while holding it.
+- **Copy-on-write views of pagefile-backed sections on macOS** are copies made when mapped:
+  pages the view has not written do not follow later writes to the section, as on Windows they
+  would. `xmem` maps its views shared, so this should not matter.
+- **Signal stacks:** threads that run title code (or install the handlers) get a 128 KiB
+  signal stack; a thread that faults into the handler without one has Rust's (8 KiB on Linux,
+  128 KiB on macOS).
 - **Stack overflows** go to the handler that was there before (Rust's, which reports them);
   Windows' `STATUS_STACK_OVERFLOW` is not raised.
 - **Rosetta** must deliver the signal contexts and the `gs` TSD slots as an x86-64 Mac does;

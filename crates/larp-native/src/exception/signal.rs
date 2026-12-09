@@ -29,8 +29,92 @@ static INSTALLED: AtomicBool = AtomicBool::new(false);
 /// [`install`] before ours go in, read by the handler.
 static mut PREVIOUS: [MaybeUninit<libc::sigaction>; 5] = [MaybeUninit::uninit(); 5];
 
-/// Installs the handlers (once; later calls do nothing).
+/// Bytes of signal stack the handler gets. Rust gives each thread one of
+/// `max(SIGSTKSZ, AT_MINSIGSTKSZ)`, 8 KiB on most x86-64 Linux machines;
+/// the kernel's frame takes 1 to 3 KiB of that and the handler (a debug
+/// build's frames above all) more than the rest. Only the pages it touches
+/// are ever committed.
+const ALT_STACK: usize = 128 * 1024;
+
+/// A signal stack of ours: `size` bytes above a guard page at `base`.
+struct AltStack {
+    base: usize,
+    size: usize,
+}
+
+impl Drop for AltStack {
+    fn drop(&mut self) {
+        let stack = self.base + vm::PAGE;
+        // SAFETY: the stack is this thread's; it is switched off before it
+        // goes, if it is still the one in use (Rust's own thread teardown
+        // may already have switched it off). Not on it: this is no handler.
+        unsafe {
+            let mut current: libc::stack_t = std::mem::zeroed();
+            if libc::sigaltstack(std::ptr::null(), &mut current) == 0
+                && current.ss_flags & libc::SS_DISABLE == 0
+                && current.ss_sp as usize == stack
+            {
+                // macOS wants a size of at least MINSIGSTKSZ even here.
+                let off = libc::stack_t { ss_sp: std::ptr::null_mut(), ss_flags: libc::SS_DISABLE, ss_size: self.size };
+                libc::sigaltstack(&off, std::ptr::null_mut());
+            }
+            libc::munmap(self.base as *mut libc::c_void, self.size + vm::PAGE);
+        }
+    }
+}
+
+thread_local! {
+    static ALT: std::cell::RefCell<Option<AltStack>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Gives the calling thread a signal stack the handler fits on, unless it
+/// already has one as big. Every thread that can fault into the handler
+/// needs it: [`install`] does it for its caller, a TEB's install for title
+/// threads.
+pub fn ensure_alt_stack() -> std::io::Result<()> {
+    // SAFETY: reads this thread's signal stack.
+    let mut current: libc::stack_t = unsafe { std::mem::zeroed() };
+    if unsafe { libc::sigaltstack(std::ptr::null(), &mut current) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if current.ss_flags & libc::SS_ONSTACK != 0
+        || (current.ss_flags & libc::SS_DISABLE == 0 && current.ss_size >= ALT_STACK)
+    {
+        return Ok(());
+    }
+    // SAFETY: fresh anonymous memory, ours alone.
+    let base = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            ALT_STACK + vm::PAGE,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANON,
+            -1,
+            0,
+        )
+    };
+    if base == libc::MAP_FAILED {
+        return Err(std::io::Error::last_os_error());
+    }
+    let alt = AltStack { base: base as usize, size: ALT_STACK };
+    // SAFETY: the guard page at the bottom of the mapping just made.
+    if unsafe { libc::mprotect(base, vm::PAGE, libc::PROT_NONE) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let stack = libc::stack_t { ss_sp: (alt.base + vm::PAGE) as *mut libc::c_void, ss_flags: 0, ss_size: ALT_STACK };
+    // SAFETY: the stack lives until this thread's ALT goes, which switches
+    // it off first.
+    if unsafe { libc::sigaltstack(&stack, std::ptr::null_mut()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    ALT.with(|slot| *slot.borrow_mut() = Some(alt));
+    Ok(())
+}
+
+/// Installs the handlers (once; later calls do nothing but give the caller
+/// a signal stack they fit on, as [`ensure_alt_stack`]).
 pub fn install() -> std::io::Result<()> {
+    ensure_alt_stack()?;
     if INSTALLED.swap(true, Ordering::AcqRel) {
         return Ok(());
     }
