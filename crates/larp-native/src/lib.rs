@@ -56,9 +56,11 @@ pub mod teb;
 pub mod vm;
 
 /// Binds an import of the title's to this crate's function for it: the C
-/// runtime's ([`crt::bind`]) or the Windows API's ([`kernel32::bind`]).
-/// `None` for a DLL or function not here.
+/// runtime's ([`crt::bind`]) or the Windows API's ([`kernel32::bind`]),
+/// or else a DLL of the title's own, loaded from its directory
+/// ([`kernel32::bind_dll`], see [`kernel32::add_dll_directory`]). `None`
+/// for a DLL or function not there.
 #[cfg(all(unix, target_arch = "x86_64"))]
 pub fn bind(dll: &str, symbol: &larp_pe::ImportSymbol) -> Option<usize> {
-    crt::bind(dll, symbol).or_else(|| kernel32::bind(dll, symbol))
+    crt::bind(dll, symbol).or_else(|| kernel32::bind(dll, symbol)).or_else(|| kernel32::bind_dll(dll, symbol))
 }

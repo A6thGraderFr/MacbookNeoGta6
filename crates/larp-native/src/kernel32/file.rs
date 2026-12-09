@@ -7,7 +7,10 @@
 //! ([`crate::crt::set_path_mapper`]); paths given back to the title use
 //! `\`, which the mapping turns back. I/O is synchronous: an overlapped
 //! read or write completes before it returns, and says so in its
-//! `OVERLAPPED` (and its event).
+//! `OVERLAPPED` (and its event), and tells the file's completion port or
+//! thread-pool I/O object (`CreateIoCompletionPort`, `CreateThreadpoolIo`)
+//! the way Windows does when an operation finishes at once; `ReadFileEx`
+//! and `WriteFileEx` queue their routine as an APC.
 
 use std::ffi::c_char;
 use std::fs::Metadata;
@@ -15,7 +18,7 @@ use std::mem::ManuallyDrop;
 use std::os::fd::FromRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
@@ -32,6 +35,42 @@ pub(crate) struct FileObject {
     path: String,
     /// `FILE_FLAG_DELETE_ON_CLOSE`.
     delete_on_close: Option<PathBuf>,
+    /// Who hears of its finished overlapped operations.
+    completion: Mutex<Option<Completion>>,
+    /// `FILE_SKIP_COMPLETION_PORT_ON_SUCCESS`.
+    skip_on_success: AtomicBool,
+}
+
+impl FileObject {
+    fn new(fd: i32, owned: bool, path: String, delete_on_close: Option<PathBuf>) -> FileObject {
+        FileObject {
+            fd,
+            owned,
+            path,
+            delete_on_close,
+            completion: Mutex::new(None),
+            skip_on_success: AtomicBool::new(false),
+        }
+    }
+}
+
+/// Where a file's finished overlapped operations go.
+pub(crate) enum Completion {
+    /// A completion port, with the key the file was bound with.
+    Port(Arc<Object>, usize),
+    /// A thread-pool I/O object.
+    Pool(Arc<super::pool::PoolIo>),
+}
+
+/// Binds `file` to `completion`; false if it is not a file or is bound.
+pub(crate) fn bind_completion(file: &Object, completion: Completion) -> bool {
+    let Object::File(f) = file else { return false };
+    let mut c = f.completion.lock().unwrap_or_else(|e| e.into_inner());
+    if c.is_some() {
+        return false;
+    }
+    *c = Some(completion);
+    true
 }
 
 impl Drop for FileObject {
@@ -54,11 +93,16 @@ fn file(handle: usize) -> Option<Arc<Object>> {
     }
 }
 
-fn fd_of(o: &Object) -> i32 {
+pub(crate) fn fd_of(o: &Object) -> i32 {
     match o {
         Object::File(f) => f.fd,
         _ => -1,
     }
+}
+
+/// The size of the file open as `fd`.
+pub(crate) fn file_size(fd: i32) -> Option<u64> {
+    metadata(fd).ok().map(|m| m.len())
 }
 
 /// What the host says about an open descriptor.
@@ -84,7 +128,7 @@ pub(crate) fn std_object(handle: usize) -> Option<Arc<Object>> {
     let objects = OBJECTS.get_or_init(|| {
         [0, 1, 2].map(|fd| {
             let path = ["CONIN$", "CONOUT$", "CONERR$"][fd as usize].to_string();
-            Arc::new(Object::File(FileObject { fd, owned: false, path, delete_on_close: None }))
+            Arc::new(Object::File(FileObject::new(fd, false, path, None)))
         })
     });
     Some(objects[i].clone())
@@ -203,7 +247,7 @@ fn create_file(name: Option<String>, access: u32, disposition: u32, flags: u32) 
         return fail(e, INVALID_HANDLE_VALUE);
     }
     let delete_on_close = (flags & FILE_FLAG_DELETE_ON_CLOSE != 0).then(|| host.clone());
-    let handle = new_handle(Arc::new(Object::File(FileObject { fd, owned: true, path: name, delete_on_close })));
+    let handle = new_handle(Arc::new(Object::File(FileObject::new(fd, true, name, delete_on_close))));
     let opened_existing = existed && matches!(disposition, CREATE_ALWAYS | OPEN_ALWAYS);
     super::set_error(if opened_existing { error::ALREADY_EXISTS } else { error::SUCCESS });
     handle
@@ -270,19 +314,36 @@ struct Overlapped {
 
 const STATUS_END_OF_FILE: usize = 0xC000_0011;
 
-/// Completes an overlapped operation: its status and count, and its event.
-unsafe fn complete(overlapped: *mut Overlapped, status: usize, count: usize) {
+/// Completes an overlapped operation: its status and count, its event,
+/// and, if it succeeded, the file's completion port or pool I/O object.
+unsafe fn complete(file: &Object, overlapped: *mut Overlapped, status: usize, count: usize) {
     // SAFETY: the caller's OVERLAPPED.
     let ov = unsafe { &mut *overlapped };
     ov.internal = status;
     ov.internal_high = count;
-    // The low bit only asks that no completion port be told.
+    // The low bit asks that no completion port be told.
+    let quiet = ov.event & 1 != 0;
     let event = ov.event & !1;
     if event != 0
         && let Some(o) = object(event)
         && let Object::Event(e) = &*o
     {
         super::object::set_event(e, true);
+    }
+    // An operation that fails at once tells no one: its caller hears.
+    let Object::File(f) = file else { return };
+    if status != 0 || quiet || f.skip_on_success.load(Ordering::Relaxed) {
+        return;
+    }
+    match &*f.completion.lock().unwrap_or_else(|e| e.into_inner()) {
+        Some(Completion::Port(port, key)) => {
+            if let Object::Port(p) = &**port {
+                let overlapped = overlapped as usize;
+                p.post(super::port::Packet { bytes: count as u32, key: *key, overlapped, status: 0, error: 0 });
+            }
+        }
+        Some(Completion::Pool(io)) => super::pool::io_completed(io, overlapped as usize, 0, count),
+        None => {}
     }
 }
 
@@ -329,7 +390,7 @@ unsafe extern "win64" fn ReadFile(
                 // An overlapped read at the end is a failure, as on Windows.
                 let eof = n == 0 && count > 0;
                 // SAFETY: the caller's OVERLAPPED.
-                unsafe { complete(overlapped, if eof { STATUS_END_OF_FILE } else { 0 }, n) };
+                unsafe { complete(&o, overlapped, if eof { STATUS_END_OF_FILE } else { 0 }, n) };
                 if eof {
                     return fail(error::HANDLE_EOF, 0);
                 }
@@ -386,12 +447,112 @@ unsafe extern "win64" fn WriteFile(
             }
             if !overlapped.is_null() {
                 // SAFETY: the caller's OVERLAPPED.
-                unsafe { complete(overlapped, 0, n) };
+                unsafe { complete(&o, overlapped, 0, n) };
             }
             1
         }
         Err(_) => 0,
     }
+}
+
+/// `LPOVERLAPPED_COMPLETION_ROUTINE`.
+type IoRoutine = unsafe extern "win64" fn(u32, u32, usize);
+
+/// Queues `routine(error, bytes, overlapped)` for the calling thread's next
+/// alertable wait, as `ReadFileEx` and `WriteFileEx` do; fills in the
+/// `OVERLAPPED` (but not its event, which those leave to the title).
+fn queue_routine(routine: usize, overlapped: *mut Overlapped, status: usize, error: u32, bytes: usize) {
+    // SAFETY: the caller's OVERLAPPED.
+    unsafe {
+        (*overlapped).internal = status;
+        (*overlapped).internal_high = bytes;
+    }
+    let overlapped = overlapped as usize;
+    let state = super::thread::current_state();
+    super::object::queue_apc(
+        &state,
+        Box::new(move || {
+            // SAFETY: the title's completion routine.
+            let f: IoRoutine = unsafe { std::mem::transmute(routine) };
+            // SAFETY: called as the title asked, with its OVERLAPPED.
+            unsafe { f(error, bytes as u32, overlapped) };
+        }),
+    );
+}
+
+unsafe extern "win64" fn ReadFileEx(
+    handle: usize,
+    buf: *mut u8,
+    count: u32,
+    overlapped: *mut Overlapped,
+    routine: usize,
+) -> i32 {
+    let Some(o) = file(handle) else { return 0 };
+    if overlapped.is_null() || routine == 0 {
+        return fail(error::INVALID_PARAMETER, 0);
+    }
+    let fd = fd_of(&o);
+    // SAFETY: the caller's OVERLAPPED.
+    let offset = unsafe { u64::from((*overlapped).offset) | u64::from((*overlapped).offset_high) << 32 };
+    // SAFETY: the caller's buffer of `count` bytes.
+    match transfer(|| unsafe { libc::pread(fd, buf.cast(), count as usize, offset as libc::off_t) }) {
+        Ok(n) => {
+            // A read at the end is pending, and its routine hears of the end.
+            let eof = n == 0 && count > 0;
+            let (status, e) = if eof { (STATUS_END_OF_FILE, error::HANDLE_EOF) } else { (0, 0) };
+            queue_routine(routine, overlapped, status, e, n);
+            1
+        }
+        Err(_) => 0,
+    }
+}
+
+unsafe extern "win64" fn WriteFileEx(
+    handle: usize,
+    buf: *const u8,
+    count: u32,
+    overlapped: *mut Overlapped,
+    routine: usize,
+) -> i32 {
+    let Some(o) = file(handle) else { return 0 };
+    if overlapped.is_null() || routine == 0 {
+        return fail(error::INVALID_PARAMETER, 0);
+    }
+    let fd = fd_of(&o);
+    // SAFETY: the caller's OVERLAPPED.
+    let (low, high) = unsafe { ((*overlapped).offset, (*overlapped).offset_high) };
+    let result = if low == u32::MAX && high == u32::MAX {
+        // SAFETY: the caller's buffer of `count` bytes.
+        transfer(|| unsafe {
+            libc::lseek(fd, 0, libc::SEEK_END);
+            libc::write(fd, buf.cast(), count as usize)
+        })
+    } else {
+        let offset = u64::from(low) | u64::from(high) << 32;
+        // SAFETY: as above.
+        transfer(|| unsafe { libc::pwrite(fd, buf.cast(), count as usize, offset as libc::off_t) })
+    };
+    match result {
+        Ok(n) => {
+            queue_routine(routine, overlapped, 0, 0, n);
+            1
+        }
+        Err(_) => 0,
+    }
+}
+
+const FILE_SKIP_COMPLETION_PORT_ON_SUCCESS: u8 = 1;
+const FILE_SKIP_SET_EVENT_ON_HANDLE: u8 = 2;
+
+unsafe extern "win64" fn SetFileCompletionNotificationModes(handle: usize, flags: u8) -> i32 {
+    let Some(o) = file(handle) else { return 0 };
+    if flags & !(FILE_SKIP_COMPLETION_PORT_ON_SUCCESS | FILE_SKIP_SET_EVENT_ON_HANDLE) != 0 {
+        return fail(error::INVALID_PARAMETER, 0);
+    }
+    if let Object::File(f) = &*o {
+        f.skip_on_success.store(flags & FILE_SKIP_COMPLETION_PORT_ON_SUCCESS != 0, Ordering::Relaxed);
+    }
+    1
 }
 
 unsafe extern "win64" fn GetOverlappedResult(
@@ -1508,7 +1669,8 @@ unsafe extern "win64" fn GetConsoleScreenBufferInfo(handle: usize, out: *mut i16
 }
 
 pub(super) fn exports(t: &mut Table) {
-    exports!(t: GetStdHandle, SetStdHandle, CreateFileW, CreateFileA, CreateFile2, ReadFile, WriteFile, GetOverlappedResult,
+    exports!(t: GetStdHandle, SetStdHandle, CreateFileW, CreateFileA, CreateFile2, ReadFile, WriteFile, ReadFileEx,
+        WriteFileEx, SetFileCompletionNotificationModes, GetOverlappedResult,
         GetOverlappedResultEx, CancelIo, CancelIoEx, SetFilePointer, SetFilePointerEx, GetFileSize, GetFileSizeEx,
         SetEndOfFile, FlushFileBuffers, GetFileType, GetFileAttributesW, GetFileAttributesA, GetFileAttributesExW,
         GetFileAttributesExA, SetFileAttributesW, SetFileAttributesA, GetFileInformationByHandle,

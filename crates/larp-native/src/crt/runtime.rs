@@ -802,6 +802,62 @@ unsafe extern "win64" fn _wassert(message: *const u16, file: *const u16, line: u
     assert_failed(&m, &f, line)
 }
 
+// --- threads ------------------------------------------------------------------------
+
+/// `_beginthreadex`: `CreateThread` with errno.
+unsafe extern "win64" fn _beginthreadex(
+    _security: usize,
+    stack_size: u32,
+    start: usize,
+    parameter: usize,
+    flags: u32,
+    id_out: *mut u32,
+) -> usize {
+    if start == 0 {
+        invalid_parameter("start_address");
+        set_errno(EINVAL);
+        return 0;
+    }
+    match crate::kernel32::create_thread(stack_size as usize, start, parameter, flags, false) {
+        Some((handle, id)) => {
+            if !id_out.is_null() {
+                // SAFETY: the caller's out parameter.
+                unsafe { *id_out = id };
+            }
+            handle
+        }
+        None => {
+            set_errno(super::errno::EAGAIN);
+            0
+        }
+    }
+}
+
+/// `_beginthread`: its handle closes itself when the thread ends, and
+/// failure is -1.
+unsafe extern "win64" fn _beginthread(start: usize, stack_size: u32, parameter: usize) -> usize {
+    if start == 0 {
+        invalid_parameter("start_address");
+        set_errno(EINVAL);
+        return usize::MAX;
+    }
+    match crate::kernel32::create_thread(stack_size as usize, start, parameter, 0, true) {
+        Some((handle, _)) => handle,
+        None => {
+            set_errno(super::errno::EAGAIN);
+            usize::MAX
+        }
+    }
+}
+
+unsafe extern "win64" fn _endthreadex(code: u32) -> ! {
+    crate::kernel32::exit_thread(code)
+}
+
+unsafe extern "win64" fn _endthread() -> ! {
+    crate::kernel32::exit_thread(0)
+}
+
 // --- errno and the invalid-parameter handler ------------------------------------
 
 unsafe extern "win64" fn _errno() -> *mut i32 {
@@ -1666,6 +1722,7 @@ pub(super) fn exports(t: &mut Table) {
     exports!(t: _control87, _controlfp, _controlfp_s, _set_controlfp, __control87_2, _clearfp, _statusfp, _statusfp2,
         _fpreset, _set_FMA3_enable, _get_FMA3_enable, fegetround, fesetround, feclearexcept, fetestexcept,
         feraiseexcept, fegetenv, fesetenv, feholdexcept, feupdateenv, fegetexceptflag, fesetexceptflag);
+    exports!(t: _beginthreadex, _beginthread, _endthreadex, _endthread);
     exports!(t: signal, raise, _seh_filter_exe, qsort, qsort_s, bsearch, bsearch_s, _lfind, rand, srand, rand_s);
     exports!(t: setlocale, _wsetlocale, localeconv, _create_locale, _wcreate_locale, _get_current_locale,
         _free_locale, ___lc_codepage_func, ___mb_cur_max_func, ___lc_locale_name_func, _getmbcp, _setmbcp,

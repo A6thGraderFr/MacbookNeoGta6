@@ -458,16 +458,83 @@ pub fn stack_bounds() -> (usize, usize) {
     }
 }
 
+/// The entry points (`DllMain`) of loaded DLLs that want to hear of
+/// threads starting and ending: (image base, entry), in load order.
+static THREAD_ENTRIES: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+
+/// Has the DLL at `base` told of threads (`DLL_THREAD_ATTACH`/`DETACH`)
+/// through `entry`, from now on.
+pub fn register_dll_entry(base: usize, entry: usize) {
+    let mut entries = THREAD_ENTRIES.lock().unwrap_or_else(|e| e.into_inner());
+    if !entries.iter().any(|&(b, _)| b == base) {
+        entries.push((base, entry));
+    }
+}
+
+/// Stops telling the DLL at `base` of threads (`DisableThreadLibraryCalls`,
+/// `FreeLibrary`); whether it was told.
+pub fn unregister_dll_entry(base: usize) -> bool {
+    let mut entries = THREAD_ENTRIES.lock().unwrap_or_else(|e| e.into_inner());
+    let before = entries.len();
+    entries.retain(|&(b, _)| b != base);
+    entries.len() != before
+}
+
 /// Calls every registered image's TLS callbacks with `reason`, in
 /// registration order (`DLL_THREAD_DETACH` too: Windows keeps load order
-/// for thread notifications).
+/// for thread notifications). For a thread starting or ending, the loaded
+/// DLLs' entry points hear of it too: before the TLS callbacks when it
+/// starts, after them (last loaded first) when it ends.
 ///
 /// # Safety
 /// The callbacks are the title's code: the calling thread must have its
 /// TEB installed, and the images must be ready to run.
 pub unsafe fn run_tls_callbacks(reason: u32) {
+    let entries = match reason {
+        DLL_THREAD_ATTACH | DLL_THREAD_DETACH => THREAD_ENTRIES.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+        _ => Vec::new(),
+    };
+    if reason == DLL_THREAD_ATTACH {
+        for &(base, entry) in &entries {
+            // SAFETY: a loaded DLL's entry point (the caller).
+            unsafe { call_entry(entry, base, reason) };
+        }
+    }
     let modules = process().modules.clone();
     for module in modules.iter().flatten() {
+        for &callback in &module.template.callbacks {
+            // SAFETY: a TLS callback of a mapped image (the caller).
+            let callback: TlsCallback = unsafe { std::mem::transmute(callback) };
+            callback(module.base, reason, 0);
+        }
+    }
+    if reason == DLL_THREAD_DETACH {
+        for &(base, entry) in entries.iter().rev() {
+            // SAFETY: as above.
+            unsafe { call_entry(entry, base, reason) };
+        }
+    }
+}
+
+/// Calls a DLL's entry point: `DllMain(base, reason, 0)`.
+unsafe fn call_entry(entry: usize, base: usize, reason: u32) -> i32 {
+    // SAFETY: the DLL's entry point (the caller).
+    let entry: DllEntry = unsafe { std::mem::transmute(entry) };
+    // SAFETY: as above.
+    unsafe { entry(base, reason, 0) }
+}
+
+/// `DllMain`.
+type DllEntry = unsafe extern "win64" fn(usize, u32, usize) -> i32;
+
+/// Calls the TLS callbacks of the one image at `module_base` with `reason`
+/// (an image loaded, or unloaded, while the title runs).
+///
+/// # Safety
+/// As [`run_tls_callbacks`].
+pub unsafe fn run_module_tls_callbacks(module_base: usize, reason: u32) {
+    let modules = process().modules.clone();
+    for module in modules.iter().flatten().filter(|m| m.base == module_base) {
         for &callback in &module.template.callbacks {
             // SAFETY: a TLS callback of a mapped image (the caller).
             let callback: TlsCallback = unsafe { std::mem::transmute(callback) };

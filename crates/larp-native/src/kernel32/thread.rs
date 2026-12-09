@@ -6,12 +6,21 @@
 //! A title thread's code runs inside [`run_guarded`], which saves where it
 //! was called from: `ExitThread` goes straight back there, past the title's
 //! frames, as Windows ends a thread without unwinding it.
+//!
+//! Priorities reach the host: on macOS as quality-of-service classes, which
+//! decide whether a thread runs on the performance or the efficiency cores
+//! (a normal thread stays on the performance cores, an idle one goes to the
+//! efficiency cores), on Linux as nice values. macOS lets a thread set only
+//! its own class, so each thread applies its priority itself: when it
+//! starts, when it is the one changed, and otherwise at its next wait or
+//! sleep.
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
-use super::object::changed;
+use super::object::{Apc, WAIT_IO_COMPLETION, changed, key};
 use super::{CURRENT_THREAD, Object, Table, error, fail, new_handle, object};
 use crate::crt::exports;
 use crate::teb;
@@ -28,9 +37,16 @@ pub(crate) struct ThreadState {
     pub(crate) done: AtomicBool,
     suspended: Mutex<u32>,
     resumed: Condvar,
+    /// The Windows priority (`THREAD_PRIORITY_*`).
     priority: AtomicI32,
+    /// `THREAD_MODE_BACKGROUND_BEGIN` is in force.
+    background: AtomicBool,
     affinity: AtomicUsize,
     description: Mutex<Vec<u16>>,
+    /// Wakes the thread from a wait (used with the wait lock only).
+    pub(crate) wake: Condvar,
+    /// Its queued APCs (taken under the wait lock, then this).
+    pub(crate) apcs: Mutex<VecDeque<Apc>>,
 }
 
 impl ThreadState {
@@ -42,13 +58,16 @@ impl ThreadState {
             suspended: Mutex::new(suspended),
             resumed: Condvar::new(),
             priority: AtomicI32::new(0),
+            background: AtomicBool::new(false),
             affinity: AtomicUsize::new(super::system::process_affinity()),
             description: Mutex::new(Vec::new()),
+            wake: Condvar::new(),
+            apcs: Mutex::new(VecDeque::new()),
         }
     }
 
     fn finish(&self, code: u32) {
-        changed(|| {
+        changed(key(self), || {
             self.exit_code.store(code, Ordering::Relaxed);
             self.done.store(true, Ordering::Relaxed);
         });
@@ -60,6 +79,8 @@ thread_local! {
     static CURRENT: RefCell<Option<Arc<Object>>> = const { RefCell::new(None) };
     /// Where `ExitThread` returns to: the stack pointer `call_guarded` saved.
     static GUARD: Cell<usize> = const { Cell::new(0) };
+    /// The priority this thread last gave the host (`i32::MIN`: none yet).
+    static APPLIED: Cell<i32> = const { Cell::new(i32::MIN) };
 }
 
 /// The calling thread's id (`GetCurrentThreadId`).
@@ -76,7 +97,7 @@ pub(crate) fn current_object() -> Option<Arc<Object>> {
     }))
 }
 
-fn current_state() -> Arc<ThreadState> {
+pub(crate) fn current_state() -> Arc<ThreadState> {
     match current_object().as_deref() {
         Some(Object::Thread(t)) => t.clone(),
         _ => unreachable!("a thread's own object is a thread"),
@@ -170,24 +191,28 @@ unsafe extern "win64" fn ExitThread(code: u32) -> ! {
     unsafe { leave_guarded(*(slot as *const usize), code) }
 }
 
-unsafe extern "win64" fn FreeLibraryAndExitThread(_module: usize, code: u32) -> ! {
+/// Ends the calling title thread with `code` (`_endthreadex`).
+pub(crate) fn exit_thread(code: u32) -> ! {
     // SAFETY: as ExitThread.
     unsafe { ExitThread(code) }
 }
 
 // --- CreateThread ----------------------------------------------------------------
 
-unsafe extern "win64" fn CreateThread(
-    _attributes: usize,
+/// Starts a title thread running `start(parameter)` (`CreateThread`,
+/// `_beginthreadex`): its handle and id. With `close_at_exit` the handle
+/// closes itself when the thread ends (`_beginthread`).
+pub(crate) fn create_thread(
     stack_size: usize,
     start: usize,
     parameter: usize,
     flags: u32,
-    id_out: *mut u32,
-) -> usize {
+    close_at_exit: bool,
+) -> Option<(usize, u32)> {
     let id = teb::new_thread_id();
     let state = Arc::new(ThreadState::new(id as u32, u32::from(flags & CREATE_SUSPENDED != 0)));
     let object = Arc::new(Object::Thread(state.clone()));
+    let handle = new_handle(object.clone());
     // A reserve (STACK_SIZE_PARAM_IS_A_RESERVATION) or a commit: either is
     // a size, and at least the 1 MiB Windows gives by default (our own code
     // runs on it too).
@@ -202,6 +227,7 @@ unsafe extern "win64" fn CreateThread(
                 count = state.resumed.wait(count).unwrap_or_else(|e| e.into_inner());
             }
         }
+        settle_priority();
         // SAFETY: the TEB lives while the thread runs the title's code;
         // `start` is the title's (its promise to CreateThread).
         let code = unsafe {
@@ -214,16 +240,36 @@ unsafe extern "win64" fn CreateThread(
         };
         state.finish(code);
         CURRENT.with(|c| c.borrow_mut().take());
+        if close_at_exit {
+            super::close_handle(handle);
+        }
     });
     match spawned {
-        Ok(_) => {
+        Ok(_) => Some((handle, id as u32)),
+        Err(_) => {
+            super::close_handle(handle);
+            None
+        }
+    }
+}
+
+unsafe extern "win64" fn CreateThread(
+    _attributes: usize,
+    stack_size: usize,
+    start: usize,
+    parameter: usize,
+    flags: u32,
+    id_out: *mut u32,
+) -> usize {
+    match create_thread(stack_size, start, parameter, flags, false) {
+        Some((handle, id)) => {
             if !id_out.is_null() {
                 // SAFETY: the caller's out parameter.
-                unsafe { *id_out = id as u32 };
+                unsafe { *id_out = id };
             }
-            new_handle(object)
+            handle
         }
-        Err(_) => fail(error::NOT_ENOUGH_MEMORY, 0),
+        None => fail(error::NOT_ENOUGH_MEMORY, 0),
     }
 }
 
@@ -300,11 +346,102 @@ unsafe extern "win64" fn GetProcessIdOfThread(handle: usize) -> u32 {
 
 // --- settings -------------------------------------------------------------------
 
+const THREAD_PRIORITY_IDLE: i32 = -15;
+const THREAD_PRIORITY_LOWEST: i32 = -2;
+const THREAD_PRIORITY_BELOW_NORMAL: i32 = -1;
+const THREAD_PRIORITY_HIGHEST: i32 = 2;
+const THREAD_PRIORITY_TIME_CRITICAL: i32 = 15;
+const THREAD_MODE_BACKGROUND_BEGIN: i32 = 0x1_0000;
+const THREAD_MODE_BACKGROUND_END: i32 = 0x2_0000;
+
+/// What the host is asked for, for a Windows priority (or background mode).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HostPriority {
+    /// macOS `QOS_CLASS_USER_INTERACTIVE`: the performance cores, first.
+    Interactive,
+    /// `QOS_CLASS_USER_INITIATED`: the performance cores (a normal thread).
+    Initiated,
+    /// `QOS_CLASS_UTILITY`: either kind of core.
+    Utility,
+    /// `QOS_CLASS_BACKGROUND`: the efficiency cores.
+    Background,
+}
+
+pub(crate) fn host_priority(priority: i32, background: bool) -> HostPriority {
+    match priority {
+        _ if background => HostPriority::Background,
+        THREAD_PRIORITY_HIGHEST.. => HostPriority::Interactive,
+        0.. => HostPriority::Initiated,
+        THREAD_PRIORITY_BELOW_NORMAL => HostPriority::Utility,
+        _ => HostPriority::Background,
+    }
+}
+
+/// Gives the calling thread's priority to the host.
+fn apply_host_priority(p: HostPriority) {
+    #[cfg(target_os = "macos")]
+    {
+        use libc::qos_class_t::*;
+        let class = match p {
+            HostPriority::Interactive => QOS_CLASS_USER_INTERACTIVE,
+            HostPriority::Initiated => QOS_CLASS_USER_INITIATED,
+            HostPriority::Utility => QOS_CLASS_UTILITY,
+            HostPriority::Background => QOS_CLASS_BACKGROUND,
+        };
+        // SAFETY: sets the calling thread's own class.
+        unsafe { libc::pthread_set_qos_class_self_np(class, 0) };
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // Nice values; raising a thread above normal needs privileges, so
+        // a refusal is ignored.
+        let nice = match p {
+            HostPriority::Interactive => -5,
+            HostPriority::Initiated => 0,
+            HostPriority::Utility => 5,
+            HostPriority::Background => 15,
+        };
+        // SAFETY: the calling thread's own id and nice value.
+        unsafe {
+            let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
+            libc::setpriority(libc::PRIO_PROCESS, tid, nice);
+        }
+    }
+}
+
+/// Applies the calling thread's Windows priority to the host if it changed
+/// since it last did: at its start, and at each wait and sleep.
+pub(crate) fn settle_priority() {
+    let state = current_state();
+    let priority = state.priority.load(Ordering::Relaxed);
+    let background = state.background.load(Ordering::Relaxed);
+    let wanted = if background { THREAD_MODE_BACKGROUND_BEGIN } else { priority };
+    if APPLIED.with(Cell::get) != wanted {
+        APPLIED.with(|a| a.set(wanted));
+        apply_host_priority(host_priority(priority, background));
+    }
+}
+
 unsafe extern "win64" fn SetThreadPriority(handle: usize, priority: i32) -> i32 {
-    thread(handle).map_or(0, |t| {
-        t.priority.store(priority, Ordering::Relaxed);
-        1
-    })
+    let Some(t) = thread(handle) else { return 0 };
+    let mine = t.id == current_thread_id();
+    match priority {
+        THREAD_MODE_BACKGROUND_BEGIN | THREAD_MODE_BACKGROUND_END => {
+            // Only a thread itself may enter or leave background mode.
+            if !mine {
+                return fail(error::INVALID_PARAMETER, 0);
+            }
+            t.background.store(priority == THREAD_MODE_BACKGROUND_BEGIN, Ordering::Relaxed);
+        }
+        THREAD_PRIORITY_IDLE
+        | THREAD_PRIORITY_LOWEST..=THREAD_PRIORITY_HIGHEST
+        | THREAD_PRIORITY_TIME_CRITICAL => t.priority.store(priority, Ordering::Relaxed),
+        _ => return fail(error::INVALID_PARAMETER, 0),
+    }
+    if mine {
+        settle_priority();
+    }
+    1
 }
 
 unsafe extern "win64" fn GetThreadPriority(handle: usize) -> i32 {
@@ -471,7 +608,13 @@ unsafe extern "win64" fn Sleep(ms: u32) {
     unsafe { SleepEx(ms, 0) };
 }
 
-unsafe extern "win64" fn SleepEx(ms: u32, _alertable: i32) -> u32 {
+unsafe extern "win64" fn SleepEx(ms: u32, alertable: i32) -> u32 {
+    if alertable != 0 {
+        // Ends early, with WAIT_IO_COMPLETION, once queued APCs have run.
+        let r = super::object::wait(&[], false, ms, true);
+        return if r == WAIT_IO_COMPLETION { r } else { 0 };
+    }
+    settle_priority();
     match ms {
         0 => std::thread::yield_now(),
         u32::MAX => loop {
@@ -617,7 +760,7 @@ fn fls_detach() {
 }
 
 pub(super) fn exports(t: &mut Table) {
-    exports!(t: ExitThread, FreeLibraryAndExitThread, CreateThread, CreateRemoteThread, ResumeThread, SuspendThread,
+    exports!(t: ExitThread, CreateThread, CreateRemoteThread, ResumeThread, SuspendThread,
         TerminateThread, GetExitCodeThread, GetCurrentThread, GetCurrentThreadId, GetThreadId, GetProcessIdOfThread,
         SetThreadPriority, GetThreadPriority, SetThreadPriorityBoost, GetThreadPriorityBoost, SetThreadAffinityMask,
         SetThreadIdealProcessor, SetThreadIdealProcessorEx, SetThreadGroupAffinity, GetThreadGroupAffinity,

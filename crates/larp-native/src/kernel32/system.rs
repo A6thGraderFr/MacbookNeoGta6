@@ -659,12 +659,14 @@ unsafe extern "win64" fn GetProcessId(_process: usize) -> u32 {
     std::process::id()
 }
 
-/// `ExitProcess`: the images' `DLL_PROCESS_DETACH`, then the C runtime's
+/// `ExitProcess`: the images' `DLL_PROCESS_DETACH` (TLS callbacks, then the DLLs'
+/// `DllMain`, last loaded first), then the C runtime's
 /// streams flushed, then the end (other threads are not stopped first).
 unsafe extern "win64" fn ExitProcess(code: u32) -> ! {
     if teb::current() != 0 {
         // SAFETY: the calling thread has its TEB; the images are mapped.
         unsafe { teb::run_tls_callbacks(teb::DLL_PROCESS_DETACH) };
+        super::detach_dlls();
     }
     crate::crt::exit_process(code as i32)
 }

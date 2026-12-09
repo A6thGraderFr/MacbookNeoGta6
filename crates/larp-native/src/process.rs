@@ -54,6 +54,8 @@ pub fn load(bytes: &[u8], options: Options, bind: &mut dyn FnMut(&str, &ImportSy
     let heap = crate::kernel32::process_heap();
     teb::init_process(teb::ProcessInfo { image_base: image.base(), processors: options.processors, heap })?;
     let tls_index = image.tls().map(|tls| teb::register_tls(image.base(), &tls));
+    // The DLLs its imports loaded take the indices after its own.
+    crate::kernel32::register_dll_tls();
     let shared_data = if options.shared_data {
         shared::map(shared::Machine { processors: options.processors, physical_pages: options.physical_pages })
             .inspect_err(|e| tracing::warn!("KUSER_SHARED_DATA not mapped at {:#x}: {e}", shared::ADDRESS))
@@ -89,6 +91,12 @@ impl Title {
                 // image's (the caller's promise).
                 unsafe {
                     let thread = teb::attach().expect("no memory for the title's main TEB");
+                    // The DLLs it imports start first; one that fails its
+                    // DllMain ends the process (STATUS_DLL_INIT_FAILED).
+                    if !crate::kernel32::attach_dlls() {
+                        drop(thread);
+                        return 0xC000_0142;
+                    }
                     teb::run_tls_callbacks(teb::DLL_PROCESS_ATTACH);
                     // The entry point takes no argument; the guarded call
                     // passes it one it ignores.

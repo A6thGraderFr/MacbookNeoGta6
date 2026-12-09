@@ -27,17 +27,24 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use larp_pe::ImportSymbol;
 
 mod file;
+mod mapping;
 mod memory;
 mod module;
 mod object;
 mod park;
+mod pool;
+mod port;
+mod resource;
 mod sync;
 mod system;
 mod text;
 mod thread;
+mod timer;
 
 pub(crate) use memory::process_heap;
-pub(crate) use thread::run_guarded;
+pub use module::{add_dll_directory, bind_dll};
+pub(crate) use module::{attach_dlls, detach_dlls, register_dll_tls};
+pub(crate) use thread::{create_thread, exit_thread, run_guarded};
 
 type Table = HashMap<&'static str, usize>;
 
@@ -46,13 +53,18 @@ fn table() -> &'static Table {
     TABLE.get_or_init(|| {
         let mut t = Table::new();
         file::exports(&mut t);
+        mapping::exports(&mut t);
         memory::exports(&mut t);
         module::exports(&mut t);
         object::exports(&mut t);
+        pool::exports(&mut t);
+        port::exports(&mut t);
+        resource::exports(&mut t);
         sync::exports(&mut t);
         system::exports(&mut t);
         text::exports(&mut t);
         thread::exports(&mut t);
+        timer::exports(&mut t);
         t
     })
 }
@@ -120,17 +132,24 @@ pub mod error {
     pub const ENVVAR_NOT_FOUND: u32 = 203;
     pub const FILENAME_EXCED_RANGE: u32 = 206;
     pub const MORE_DATA: u32 = 234;
+    pub const WAIT_TIMEOUT: u32 = 258;
     pub const NO_MORE_ITEMS: u32 = 259;
     pub const DIRECTORY: u32 = 267;
     pub const NOT_OWNER: u32 = 288;
     pub const TOO_MANY_POSTS: u32 = 298;
     pub const INVALID_ADDRESS: u32 = 487;
+    pub const ABANDONED_WAIT_0: u32 = 735;
     pub const IO_PENDING: u32 = 997;
     pub const NOACCESS: u32 = 998;
     pub const INVALID_FLAGS: u32 = 1004;
     pub const NO_UNICODE_TRANSLATION: u32 = 1113;
+    pub const DLL_INIT_FAILED: u32 = 1114;
+    pub const MAPPED_ALIGNMENT: u32 = 1132;
     pub const TIMEOUT: u32 = 1460;
+    pub const RESOURCE_DATA_NOT_FOUND: u32 = 1812;
     pub const RESOURCE_TYPE_NOT_FOUND: u32 = 1813;
+    pub const RESOURCE_NAME_NOT_FOUND: u32 = 1814;
+    pub const RESOURCE_LANG_NOT_FOUND: u32 = 1815;
 }
 
 /// The Win32 error for a host `errno`.
@@ -231,6 +250,9 @@ pub(crate) enum Object {
     File(file::FileObject),
     Search(Mutex<file::Search>),
     Heap(memory::Heap),
+    Timer(timer::Timer),
+    Port(port::Port),
+    Mapping(mapping::Mapping),
     /// A real handle to this process (`DuplicateHandle` of the pseudo one).
     Process,
 }
@@ -251,6 +273,9 @@ static NEXT_HANDLE: AtomicUsize = AtomicUsize::new(0x1000);
 
 /// A new handle to `object`.
 pub(crate) fn new_handle(object: Arc<Object>) -> usize {
+    if let Object::Port(p) = &*object {
+        p.handle_opened();
+    }
     let handle = NEXT_HANDLE.fetch_add(4, Ordering::Relaxed);
     handles().insert(handle, object);
     handle
@@ -272,7 +297,11 @@ pub(crate) fn close_handle(handle: usize) -> bool {
     if file::is_std_handle(handle) || handle == CURRENT_PROCESS || handle == CURRENT_THREAD {
         return true;
     }
-    handles().remove(&handle).is_some()
+    let removed = handles().remove(&handle);
+    if let Some(Object::Port(p)) = removed.as_deref() {
+        p.handle_closed();
+    }
+    removed.is_some()
 }
 
 #[cfg(test)]
