@@ -12,9 +12,24 @@ and the `.rpf` archives). This repository contains none.
 
 - An Apple silicon Mac on **macOS 15.4 or newer** (Rosetta runs AVX2 code from there).
 - **Rosetta 2** (the launcher offers to install it).
-- A Wine with Apple's **D3DMetal**: the newest **CrossOver** (free trial, recommended),
-  or Whisky / Apple's Game Porting Toolkit. Newer D3DMetal (GPTK 3/4) matters: larp needs
-  DirectX 12 Ultimate features.
+- A Wine with Apple's **D3DMetal**. **No CrossOver needed**: the free one is Apple's **Game
+  Porting Toolkit**, packaged for Homebrew by Gcenx:
+  `brew install --cask gcenx/wine/game-porting-toolkit` (the launcher offers to run this when
+  it finds no Wine; it installs `/Applications/Game Porting Toolkit.app`). That build is
+  **Wine 7.7 with D3DMetal 3.0** (its Wine comes from Apple's original toolkit recipe,
+  CrossOver 22.1.1 sources; only D3DMetal is new). CrossOver 24 or newer works too and is
+  used with `--crossover`; Whisky (also Wine 7.7, with D3DMetal) should work the same way (untested).
+  Newer D3DMetal matters: larp needs DirectX 12 Ultimate features.
+- On a Wine older than 9.0, larp runs **without memory placeholders** (experimental): the
+  game's physical memory is normally mapped with `MEM_RESERVE_PLACEHOLDER` and `MapViewOfFile3`,
+  which Wine has only from 9.0. Instead each reservation is a plain one, released and reserved
+  again around each view; in the instant between, another thread's allocation could land
+  there and that mapping fails. larp prints a `host note` line saying which way it maps.
+  The launcher also puts `compat/bcryptprimitives.dll` next to `larp.exe` for such a Wine
+  (Rust's runtime imports `ProcessPrng` from it, and Wine before 9.0 has no such DLL).
+- If the Wine has no D3DMetal (`lib/external/D3DMetal.framework`), the launcher says so; open
+  Apple's Game Porting Toolkit `.dmg` (developer.apple.com/games, free Apple account) and
+  start the launcher again: it copies the dmg's `redist/lib` into that Wine.
 - About 30 GB free disk space (shader cache and macOS swap).
 
 ## Steps
@@ -27,8 +42,12 @@ and the `.rpf` archives). This repository contains none.
    Mac that can take an hour or more. Leave the window visible: D3DMetal can hang if the
    game window is hidden.
 
-Options (run from Terminal): `./Start\ on\ Mac.command --textures 3` for the lowest textures,
-`--pick-game` to choose the game folder again, `--no-hud` to hide Apple's performance HUD.
+Options (run from Terminal): `--crossover` to use CrossOver even when the free toolkit is
+installed, `./Start\ on\ Mac.command --textures 3` for the lowest textures,
+`--pick-game` to choose the game folder again, `--no-hud` to hide Apple's performance HUD,
+`--check-copies` to test larp's in-process memory copy under your Wine without starting the
+game (it prints PASS or FAIL per check and how long Wine's own copy takes; the output is also
+in `logs/check-copies.log`).
 
 ## What the Mac changes do
 
@@ -38,6 +57,16 @@ Options (run from Terminal): `./Start\ on\ Mac.command --textures 3` for the low
   Windows driver workarounds for it.
 - larp normally refuses a GPU without D3D12 *enhanced barriers*. On a Mac it goes on if the
   translation layer has the needed interfaces (`LARP_ENHANCED_BARRIERS=assume`).
+- **Game memory copied inside the process** (`LARP_WINE_IN_PLACE`, on by default): every
+  frame larp copies thousands of pieces of game memory to the GPU's copies and back (what
+  shaders wrote). It used to ask Windows to do each copy (`ReadProcessMemory`,
+  `NtWriteVirtualMemory`). In Wine 9.0 to 9.10 (CrossOver 24 is built on 9.0), each such
+  read is a request to the wineserver, which on macOS
+  suspends every thread of the game around a `mach_vm_read` of it; each write is a
+  wineserver request in every Wine. larp now makes the copy itself, the way Wine 9.20 and
+  later do their own read (a plain copy that a fault stops), and falls back to the old way
+  for any copy that hits a page that is not there. Picture and behaviour are unchanged.
+  `LARP_WINE_IN_PLACE=0` turns it off; a log line once a minute counts the copies.
 - **30 fps cap by default** (`MAC_DEFAULTS` in `crates/larp-game/src/settings.rs`): the
   title's own console rate. The picture, effects and sound stay the title's own settings.
   `settings.ini` or F10 overrides it.
@@ -81,6 +110,16 @@ Options (run from Terminal): `./Start\ on\ Mac.command --textures 3` for the low
   copied into memory. macOS can drop those pages and read them again when it is short of RAM,
   where copies could only be compressed or swapped. The start no longer holds the file twice,
   and the list of new shaders waiting to be saved holds the shaders, not another copy of each.
+- **Translated shaders' code in a file** (`LARP_SHADER_CODE_FILE`, on by default, every OS):
+  the translated code (DXIL) of every shader the run uses was held in memory for the whole run,
+  though only a pipeline's making reads it. It is now copied into one file of the run's
+  (`translated-code-<n>.bin` in the pipeline cache folder), mapped in 16 MB chunks, and
+  deleted when the run ends. macOS drops those pages for free when it is short of RAM (each
+  chunk is written to the file when the next opens) and reads them back if a pipeline needs
+  them. One file and not one per shader: under Wine every mapped file stays open in the
+  wineserver, which serves every Windows program of the bottle and has a limit on open files;
+  thousands of shaders would have used that up. The memory line says how many MB of
+  translations are in the file. `=0` keeps them in memory as before.
 - Lower memory use: Series S mode, a small streaming budget, the layer's GPU budget at 3/5 of
   what the system offers, no frame generation.
 - Kept pipelines off (`LARP_KEEP_DRAWN`, `1` turns it back on): less RAM, a short hitch at
@@ -131,10 +170,16 @@ Logs are in `logs/` beside the launcher. Look for:
 
 | Log says | Meaning |
 |---|---|
+| `host note      this Wine (...) lacks memory placeholders` | Wine older than 9.0 (the free toolkit): the game's memory is mapped without them. Expected there. |
+| `physical pages: mapping failed (no placeholders)` | On such a Wine, another allocation took the spot in the instant a view was moved. Report it; CrossOver 24+ avoids it. |
+| a dialog or log line that `bcryptprimitives.dll` is missing | Wine before 9.0 without the kit's stand-in: use the launcher (it copies `compat/bcryptprimitives.dll` into `bin/`). |
+| `unimplemented function ...` | This Wine lacks a function larp calls: send the log line. |
+| `host problem   the CPU (or Rosetta) reports no AVX2...` | macOS older than 15, or started without `ROSETTA_ADVERTISE_AVX=1` (use the launcher). |
 | `skipping adapter` / `no ID3D12Device10` | This D3DMetal lacks enhanced barriers: try a newer CrossOver / GPTK. |
 | `host device: mesh shaders supported=false` | No mesh shaders: much of the world will not draw. |
 | illegal instruction, exit right away | Rosetta without AVX2: update macOS. |
 | `device removed`, freezes, swap full | Out of memory: `--textures 3`, quit every other app. |
+| `title memory copies in the process under Wine: ... given back to the kernel` | Copies that hit a missing page and went the old way. A few are normal; a crash or hang after this line: start with `LARP_WINE_IN_PLACE=0`. |
 
 With 8 GB of memory shared by macOS, the GPU and a game made for a console with 10 GB,
 running at all would be a win. Playable frame rates are not expected.

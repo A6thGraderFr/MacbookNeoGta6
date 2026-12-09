@@ -632,7 +632,7 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
         return None;
     }
     *host = with;
-    host.dxil = file.bytes.clone();
+    host.dxil = file.bytes.clone().into();
     // The replacement's own code says how it reads its views: no place is
     // shown an unsigned twin for it (`crate::halves`).
     host.half_views.clear();
@@ -722,7 +722,7 @@ pub fn without_translation(hash: &str, stage: &str, native: &NativeProgram) -> O
     }
     let mut host = HostShader {
         stage: native.stage,
-        dxil: Vec::new(),
+        dxil: Vec::new().into(),
         user_data: Vec::new(),
         samplers: Vec::new(),
         static_samplers: Vec::new(),

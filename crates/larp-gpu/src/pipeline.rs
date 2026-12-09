@@ -79,17 +79,75 @@ impl std::fmt::Debug for Shader {
 static SHADERS: Mutex<Option<HashMap<[u8; 32], Arc<Shader>>>> = Mutex::new(None);
 
 /// For the memory lines: containers kept and their bytes, translations
-/// kept and the bytes of their host code, and of the containers' bytes
-/// those that are pages of the run's mapping of the stored containers. None
-/// of them is ever let go.
-static KEPT: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+/// kept and the bytes of their host code, of the containers' bytes those
+/// that are pages of the run's mapping of the stored containers, and of the
+/// translations' bytes those in the run's code file ([`keep_code`]). None of
+/// them is ever let go.
+static KEPT: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
 
 /// What the shader table keeps: containers and their bytes, translations
-/// and their bytes, and the containers' bytes that are pages of the stored
-/// file's mapping (the system lets those go and reads them again as it
-/// needs; the rest is the process's own memory).
-pub(crate) fn kept() -> [u64; 5] {
+/// and their bytes, the containers' bytes that are pages of the stored
+/// file's mapping, and the translations' bytes in the run's code file (the
+/// system lets those go and reads them again as it needs; the rest is the
+/// process's own memory).
+pub(crate) fn kept() -> [u64; 6] {
     KEPT.each_ref().map(|k| k.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Moves a kept translation's code into the run's code file
+/// ([`crate::mapped::Arena`], `LARP_SHADER_CODE_FILE`): pages of a file,
+/// which the system lets go under memory pressure, where the copy was memory
+/// of the process's own for the whole run. A translation is kept for the
+/// run once made (its `OnceLock`), and its code read only when a pipeline is
+/// made with it. Left where it is with no code file (no pipeline cache
+/// folder, turned off, refused, full).
+fn keep_code(host: &mut larp_shader::emit::HostShader) {
+    static CODE: Mutex<Option<crate::mapped::Arena>> = Mutex::new(None);
+    static OPENED: OnceLock<bool> = OnceLock::new();
+    let std::borrow::Cow::Owned(code) = &host.dxil else {
+        return;
+    };
+    let opened = *OPENED.get_or_init(|| {
+        if std::env::var("LARP_SHADER_CODE_FILE").is_ok_and(|v| matches!(v.trim(), "0" | "off")) {
+            tracing::info!("shader code: translations are kept in memory (LARP_SHADER_CODE_FILE=0)");
+            return false;
+        }
+        let Some(dir) = blobs::dir() else {
+            return false;
+        };
+        match crate::mapped::Arena::open(dir, "translated-code") {
+            Ok(arena) => {
+                tracing::info!(
+                    dir = %dir.display(),
+                    "shader code: translations are kept in a file of the run's, mapped (pages the system can let go), \
+                     deleted when the run ends; LARP_SHADER_CODE_FILE=0 keeps them in memory"
+                );
+                *CODE.lock().unwrap_or_else(|e| e.into_inner()) = Some(arena);
+                true
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "shader code: no file for translations, kept in memory");
+                false
+            }
+        }
+    });
+    if !opened {
+        return;
+    }
+    let kept = CODE.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|arena| arena.keep(code));
+    match kept {
+        Some(kept) => host.dxil = std::borrow::Cow::Borrowed(kept),
+        None => {
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                tracing::warn!(
+                    error = %std::io::Error::last_os_error(),
+                    "shader code: the file took no more (full or refused), translations from here on kept in memory \
+                     (said once)"
+                );
+            }
+        }
+    }
 }
 
 /// The shared container for `bytes`.
@@ -207,6 +265,9 @@ impl Shader {
                     }
                     Err(_) => crate::shader_replace::untranslated(&self.hash, self.stage),
                 }
+                if let Ok(t) = &mut done {
+                    keep_code(&mut t.host);
+                }
                 if let Ok(t) = &done {
                     crate::halves::translated(&self.hash, self.stage, &t.host);
                     #[cfg(feature = "diagnostics")]
@@ -227,6 +288,9 @@ impl Shader {
                     }
                     KEPT[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     KEPT[3].fetch_add(t.host.dxil.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                    if let std::borrow::Cow::Borrowed(mapped) = t.host.dxil {
+                        KEPT[5].fetch_add(mapped.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                    }
                 }
                 match &done {
                     Ok(t) => tracing::trace!(
@@ -301,7 +365,8 @@ impl Shader {
                 let done = translate(&self.container, true);
                 drop(zone);
                 match done {
-                    Ok(t) => {
+                    Ok(mut t) => {
+                        keep_code(&mut t.host);
                         let first = depth_first(&self.container);
                         let stores = t.stores || t.stores_images;
                         tracing::trace!(

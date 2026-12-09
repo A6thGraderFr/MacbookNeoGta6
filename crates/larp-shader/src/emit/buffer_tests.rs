@@ -289,7 +289,7 @@ mod gpu {
             let c = crate::dxbc::Container { digest: [0; 16], version: (0, 0), size: 0, parts: Vec::new(), raw: &[] };
             let shader = super::super::emit(&c, &native, &p, &st, &io, &res).expect("emit");
             if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
-                let mut copy = shader.dxil.clone();
+                let mut copy = shader.dxil.to_vec();
                 v.validate(&mut copy).expect("DXIL validation failed");
             }
             return shader;
@@ -309,7 +309,7 @@ mod gpu {
         check(&l);
         let shader = HostShader {
             stage: HwStage::Cs,
-            dxil: l.dxil,
+            dxil: l.dxil.into(),
             user_data: l.user_data,
             static_samplers: Vec::new(),
             samplers: l.samplers,
@@ -324,7 +324,7 @@ mod gpu {
             slot_views: l.slot_views,
         };
         if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
-            let mut copy = shader.dxil.clone();
+            let mut copy = shader.dxil.to_vec();
             v.validate(&mut copy).expect("DXIL validation failed");
         }
         shader
@@ -1033,7 +1033,7 @@ mod gpu {
         let c = crate::dxbc::Container { digest: [0; 16], version: (0, 0), size: 0, parts: Vec::new(), raw: &[] };
         let shader = super::super::emit(&c, &native, &p, &st, &io, &res).expect("emit");
         if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
-            let mut copy = shader.dxil.clone();
+            let mut copy = shader.dxil.to_vec();
             v.validate(&mut copy).expect("DXIL validation failed");
         }
         shader

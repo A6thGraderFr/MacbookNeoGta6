@@ -8,6 +8,8 @@ Wine + Apple's D3DMetal on macOS, with settings cut down for a small Mac.
 > ⚠️ **Status: untested on real hardware.** It compiles and the launcher is written, but
 > nobody has run it on a Mac yet. Expect crashes. Playable frame rates are not expected:
 > the game was made for a console with 10 GB of memory and a GPU about twice as fast.
+>
+> Where things stand, what was verified and what to try first: **[HANDOFF.md](HANDOFF.md)**.
 
 **This repository contains no game files, code or assets.** You supply your own. Not
 affiliated with or endorsed by any game developer or publisher.
@@ -16,14 +18,20 @@ affiliated with or endorsed by any game developer or publisher.
 
 ## Quick start (Mac)
 
-1. Install the newest **[CrossOver](https://www.codeweavers.com/crossover)** (free trial), or
-   Whisky / Apple's Game Porting Toolkit. You need **macOS 15.4+** and Rosetta 2.
+1. **No CrossOver needed.** You need **macOS 15.4+**, Rosetta 2 and a Wine with Apple's
+   D3DMetal. The free one: Apple's Game Porting Toolkit, packaged for Homebrew
+   (`brew install --cask gcenx/wine/game-porting-toolkit`; the launcher offers to run it).
+   That build is Wine 7.7 with D3DMetal 3.0; larp now runs on Wine that old (experimental,
+   see below). CrossOver 24+ still works (`--crossover`).
 2. In this repository: **Actions → Mac kit → latest run → Artifacts → larp-mac-kit**.
    (Turn Actions on for the fork first if it is off.)
 3. Unzip it twice, right-click **`Start on Mac.command` → Open**, pick your game folder.
 4. Wait. The first start translates every shader, which can take over an hour on this Mac.
 
 Full guide, log reading and troubleshooting: **[docs/macos.md](docs/macos.md)**.
+
+Running with no Wine at all is being built, but the game does not run that way yet: see
+**[Running without Wine](#running-without-wine-in-progress)** below.
 
 ## What this fork changes
 
@@ -46,8 +54,13 @@ Full guide, log reading and troubleshooting: **[docs/macos.md](docs/macos.md)**.
 | Decoded-texture store: 24 GB cap, 64 MB write queue on Mac | 256 GB / 256 MB defaults do not fit a MacBook Neo |
 | Pipeline cache folder keyed by Wine + macOS, not vkd3d-proton's blob header | D3DMetal's blobs have no such header; compiled shaders are reused between runs |
 | Stored shader containers mapped from disk for the run, not copied into RAM | macOS can drop and re-read those pages; the start held that file twice and a copy of every container |
+| **Translated shaders' code kept in a mapped file**, not in RAM (`LARP_SHADER_CODE_FILE`) | The code of every shader translated in a run was held in RAM for the whole run; now it is pages of one file of the run's, which macOS drops under pressure instead of swapping. Works on every OS |
+| **Runs on Wine 7.7 / 8.0** (the free Game Porting Toolkit build, Whisky, CrossOver 22/23), no CrossOver needed | Those Wines lack memory placeholders and five functions larp.exe imported, so it would not even load. Now: the functions are looked up at run time; the game's physical memory is mapped with plain reservations when there are no placeholders (`LARP_PLACEHOLDERS`); Wine's 32-bit address limits are enforced by larp when Wine ignores them; a 26 KB `bcryptprimitives.dll` stand-in in the kit (`compat/`) gives Rust's runtime the `ProcessPrng` those Wines lack. Checked against upstream Wine 7.7's export lists with a linked larp.exe: every import resolves (with the stand-in), but `RoOriginateErrorW`, a stub larp no longer calls under Wine. Not yet run on a Mac |
+| Device errors no longer call `RoOriginateErrorW` under Wine | A stub in Wine before 11 (CrossOver 24/25 too): a refused device ended the run with "unimplemented function" instead of the reason |
+| Startup check: CPU features under Rosetta (larp) | Without AVX2 the game stops at once; now it says so up front |
 | Startup check: can the GPU read game memory where it lies (`LARP_UMA_PROBE`) | On a Mac the GPU's copies of game memory are the same RAM twice; the answer says whether they can go |
 | Memory breakdown in the log once a minute on Mac | Says where the 8 GB went: copies, textures, budget |
+| **Game memory copied inside the process** under Wine, not through Windows calls (`LARP_WINE_IN_PLACE`) | Wine 9.0 to 9.10 (CrossOver 24 is 9.0) freezes the whole game for each of thousands of copies a frame on macOS; every Wine sends each write through the wineserver |
 | `mac/Start on Mac.command` + **Mac kit** workflow | One-click start; a Windows build without a Windows PC |
 
 ### Mac switches
@@ -62,6 +75,9 @@ Full guide, log reading and troubleshooting: **[docs/macos.md](docs/macos.md)**.
 | `LARP_SPIN_EASE` | on | `0` lets the game's `Sleep(0)` busy-waits spin as on a PC |
 | `LARP_WATCH_HOT` | `100` (ms) | `0` re-arms write tracking on every page at every asking, as on a PC |
 | `LARP_UMA_PROBE` | on | `0` skips the startup check of whether the GPU can read game memory in place |
+| `LARP_WINE_IN_PLACE` | on | `0` copies game memory through Windows calls again (`1` turns it on under any Wine) |
+| `LARP_SHADER_CODE_FILE` | on | `0` keeps translated shaders' code in RAM again |
+| `LARP_PLACEHOLDERS` | on where the host has them | `0` maps the game's memory without memory placeholders, as on Wine before 9.0 (to try that path anywhere) |
 
 Every other `LARP_*` switch is in [docs/environment-variables.md](docs/environment-variables.md)
 (written for the Windows builds; some rows describe upstream features).
@@ -76,6 +92,43 @@ main memory in a temporary file on macOS, so when RAM runs out macOS writes it t
 compressing it. The fix that keeps every texture and effect is letting the GPU read game memory
 directly; the `host device: unified memory` log line says whether D3DMetal allows it. Details:
 [docs/macos.md](docs/macos.md#why-it-needs-so-much-memory).
+
+---
+
+## Running without Wine (in progress)
+
+The long-term plan is to drop Wine and run larp as a real macOS program (Rosetta still runs
+its x86-64 code, and the game's). The bottom layer, the parts of Windows that larp and the
+game's code stand on, is rebuilt over macOS in **`crates/larp-native`**. **The game does not
+run this way yet.**
+
+| Part | State |
+|---|---|
+| Windows memory: `VirtualAlloc`/`Protect`/`Query`, placeholders, write watching, guard pages | ✅ Done, tested |
+| Shared-memory sections and views (the shape of the console's memory API) | ✅ Done, tested |
+| Loading Windows executables: relocations, imports, TLS, exception tables | ✅ Done, tested |
+| Threads: TEB/PEB at `gs`, per-thread TLS, TLS callbacks | ✅ Done, tested |
+| Windows exceptions from macOS signals: vectored handlers, `__try`/`__except`/`__finally`, unwinding | ✅ Done, tested |
+| Starting a title like Windows starts a process, `KUSER_SHARED_DATA` | ✅ Done, tested |
+| The game's C runtime (`ucrtbase`, `vcruntime`) | ❌ Not started |
+| larp's own code (`larp-hle`, `larp-gpu`) off the Windows API | ❌ Not started |
+| A Metal renderer in place of D3D12 | ❌ Not started (the largest part) |
+
+The **Native port** workflow (`.github/workflows/native.yml`) runs its 42 tests on Linux and on
+an Apple silicon Mac as an x86-64 program under Rosetta; **both pass**. Its first Mac runs
+found three things macOS does differently (shared memory flags, copy-on-write views of shared
+memory, signal-stack sizes), all fixed. To run the tests on your own Mac (Rosetta installed:
+`softwareupdate --install-rosetta --agree-to-license`):
+
+```bash
+rustup target add x86_64-apple-darwin
+```
+
+```bash
+cargo test -p larp-native --target x86_64-apple-darwin
+```
+
+How it works, what is left and the known caveats: **[docs/native-macos.md](docs/native-macos.md)**.
 
 ---
 

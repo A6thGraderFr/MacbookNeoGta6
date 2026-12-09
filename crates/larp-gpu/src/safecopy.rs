@@ -39,6 +39,17 @@
 //! failure return, and the kernel then reads the range. The reads above
 //! expect none; one reader relies on it ([`copy_known`] of memory that
 //! may be gone). Guard pages and stack overflows are not taken.
+//!
+//! Under Wine with the Mac defaults ([`wine`], `LARP_WINE_IN_PLACE`), every
+//! other copy of title memory, into it or out of it, is made in the process
+//! the same way, as Wine 9.20 and later make a read of their own process
+//! (`NtReadVirtualMemory`: a `memmove` under an exception handler, after
+//! touching each destination page). Wine 9.0 and older, which CrossOver 24,
+//! Apple's toolkit 2 and Whisky are built on, send that read to the
+//! wineserver instead, and on macOS the server suspends the whole process
+//! around a `mach_vm_read` of it (`server/mach.c`): every game thread
+//! stopped, at each of thousands of copies a frame. Writes into our own
+//! process (`NtWriteVirtualMemory`) are wineserver requests in every Wine.
 
 #[cfg(target_arch = "x86_64")]
 std::arch::global_asm!(
@@ -72,6 +83,41 @@ std::arch::global_asm!(
     ".seh_endproc",
 );
 
+// The same routine for the copies under Wine ([`wine`]), with labels of its
+// own: its fault return also takes a guard page's fault, and the guards'
+// handler knows its instruction (`crate::watch`).
+#[cfg(target_arch = "x86_64")]
+std::arch::global_asm!(
+    ".section .text,\"xr\"",
+    ".p2align 4",
+    ".globl larp_copy_wine",
+    ".def larp_copy_wine; .scl 2; .type 32; .endef",
+    ".seh_proc larp_copy_wine",
+    "larp_copy_wine:",
+    "push rdi",
+    ".seh_pushreg rdi",
+    "push rsi",
+    ".seh_pushreg rsi",
+    ".seh_endprologue",
+    "mov rdi, rcx",
+    "mov rsi, rdx",
+    "mov rcx, r8",
+    ".globl larp_copy_wine_at",
+    "larp_copy_wine_at:",
+    "rep movsb",
+    "xor eax, eax",
+    "pop rsi",
+    "pop rdi",
+    "ret",
+    ".globl larp_copy_wine_fault",
+    "larp_copy_wine_fault:",
+    "mov eax, 1",
+    "pop rsi",
+    "pop rdi",
+    "ret",
+    ".seh_endproc",
+);
+
 #[cfg(target_arch = "x86_64")]
 unsafe extern "C" {
     /// Copies `len` bytes from `src` to `dst`; 0 if done, 1 if a page
@@ -80,11 +126,45 @@ unsafe extern "C" {
     /// The copy instruction, and where a fault in it goes on.
     static larp_read_in_place_at: u8;
     static larp_read_in_place_fault: u8;
+    /// [`larp_read_in_place`] for [`wine`].
+    fn larp_copy_wine(dst: *mut u8, src: *const u8, len: usize) -> u32;
+    static larp_copy_wine_at: u8;
+    static larp_copy_wine_fault: u8;
+}
+
+/// Whether `rip` is the copy instruction of either routine here ([`read`]'s
+/// and [`wine`]'s): a fault there goes to its failure return.
+pub(crate) fn at_copy(rip: u64) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        at_wine_copy(rip) || rip as usize == std::ptr::addr_of!(larp_read_in_place_at) as usize
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let _ = rip;
+        false
+    }
+}
+
+/// Whether `rip` is the copy instruction of [`wine`]'s routine: a fault there
+/// goes to its failure return, and the caller copies the old way.
+pub(crate) fn at_wine_copy(rip: u64) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        rip as usize == std::ptr::addr_of!(larp_copy_wine_at) as usize
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let _ = rip;
+        false
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
 fn install() {
-    use windows_sys::Win32::Foundation::{EXCEPTION_ACCESS_VIOLATION, EXCEPTION_IN_PAGE_ERROR, NTSTATUS};
+    use windows_sys::Win32::Foundation::{
+        EXCEPTION_ACCESS_VIOLATION, EXCEPTION_GUARD_PAGE, EXCEPTION_IN_PAGE_ERROR, NTSTATUS,
+    };
     use windows_sys::Win32::System::Diagnostics::Debug::{
         AddVectoredExceptionHandler, EXCEPTION_CONTINUE_EXECUTION, EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS,
     };
@@ -94,10 +174,17 @@ fn install() {
         unsafe {
             let r = &*(*info).ExceptionRecord;
             let code = r.ExceptionCode;
-            if code != EXCEPTION_ACCESS_VIOLATION as NTSTATUS && code != EXCEPTION_IN_PAGE_ERROR as NTSTATUS {
+            let context = &mut *(*info).ContextRecord;
+            let faulted = code == EXCEPTION_ACCESS_VIOLATION as NTSTATUS || code == EXCEPTION_IN_PAGE_ERROR as NTSTATUS;
+            // [`wine`]'s copy: also a guard page (Wine has taken the guard
+            // off; the kernel's read then reads it, as Wine's own does).
+            if at_wine_copy(context.Rip) && (faulted || code == EXCEPTION_GUARD_PAGE as NTSTATUS) {
+                context.Rip = std::ptr::addr_of!(larp_copy_wine_fault) as u64;
+                return EXCEPTION_CONTINUE_EXECUTION;
+            }
+            if !faulted {
                 return EXCEPTION_CONTINUE_SEARCH;
             }
-            let context = &mut *(*info).ContextRecord;
             if context.Rip as usize != std::ptr::addr_of!(larp_read_in_place_at) as usize {
                 return EXCEPTION_CONTINUE_SEARCH;
             }
@@ -156,8 +243,11 @@ pub(crate) mod how {
     /// No read of title memory (nothing to copy, or a diagnostics copy
     /// mode).
     pub(crate) const NONE: u8 = 8;
+    /// In the process under Wine, where it would have gone through the
+    /// kernel ([`super::wine`]).
+    pub(crate) const WINE: u8 = 9;
     #[cfg(feature = "diagnostics")]
-    pub(crate) const N: usize = 9;
+    pub(crate) const N: usize = 10;
 }
 
 /// Outside a step.
@@ -243,13 +333,15 @@ pub(crate) fn steps_line(frames: f64) {
         };
         tracing::debug!(
             "  copy and fill steps per frame, {}: {steps:.0} steps, {mb:.2} MB; in place by the runtime's views {}, \
-             by the guards' rule {}, in a heap committed at its reservation {}; on the card {}; through the kernel {kernel:.0}: the destination title memory {}, \
+             by the guards' rule {}, in a heap committed at its reservation {}, in the process under Wine {}; on the card {}; \
+             through the kernel {kernel:.0}: the destination title memory {}, \
              views not showing every byte {}, the runtime changing the mapping {}, the copy in place faulted {}; \
              no read {}",
             from.name(),
             f(how::VIEWS),
             f(how::GUARDS),
             f(how::HEAPS),
+            f(how::WINE),
             f(how::CARD),
             f(how::TITLE_DST),
             f(how::NOT_SHOWN),
@@ -398,4 +490,135 @@ pub(crate) fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
         let _ = (src, dst, len);
         false
     }
+}
+
+/// Which side of a copy is title memory ([`wine`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Title {
+    /// The source; the destination is mapped writable memory of ours.
+    Source,
+    /// The destination (what shaders wrote, put back); the source is ours.
+    Destination,
+    /// Both (a title buffer copy done on the CPU).
+    Both,
+}
+
+/// `LARP_WINE_IN_PLACE`: whether [`wine`] copies. Unset: under Wine with the
+/// Mac defaults (`crate::platform::mac_defaults`); `1` under any Wine; `0` or
+/// `off` never. Never outside Wine, where the kernel's copies are the
+/// system's own.
+pub(crate) fn wine_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        if !crate::platform::on_wine() {
+            return false;
+        }
+        let on = match std::env::var("LARP_WINE_IN_PLACE").ok().as_deref().map(str::trim) {
+            Some("0") => false,
+            Some(v) if v.eq_ignore_ascii_case("off") => false,
+            Some("1") => true,
+            _ => crate::platform::mac_defaults(),
+        };
+        if on {
+            tracing::info!(
+                "title memory copies: made in the process under Wine, not through the wineserver \
+                 (LARP_WINE_IN_PLACE; 0 turns it off)"
+            );
+        }
+        on
+    })
+}
+
+/// Since the last report, copies [`wine`] made, and those it gave back to the kernel because a
+/// page faulted: (copies, bytes) each.
+pub(crate) static WINE_COPIES: [[std::sync::atomic::AtomicU64; 2]; 2] =
+    [const { [const { std::sync::atomic::AtomicU64::new(0) }; 2] }; 2];
+
+/// Copies `len` bytes from `src` to `dst` in the process, under Wine ([`wine_on`]), where the
+/// copy would otherwise go through the kernel: true if done. False if it is off, a title side
+/// is not wholly inside one of the title's reservations
+/// (`crate::regions::in_title_reserved`: never a thread's stack and its guard page), the
+/// runtime is changing the mapping of a title side, or a page faulted (the handler's
+/// backstop; part of `dst` may be written): the caller then copies through the kernel, as
+/// before, and gets the same answer the kernel would have given.
+///
+/// The same copy as Wine's own read of its own process in Wine 9.20 and later (a `memmove`
+/// under an exception handler), made without the call: what changes is only that older Wines
+/// do not stop every thread of the process for it, and that a write needs no wineserver
+/// request. A title destination is written by our thread as the title's threads write it:
+/// a write-watched page is taken by Wine's fault handler and noted written (as the kernel's
+/// write notes it), and a block the guards made read-only must have been opened by the
+/// caller (`crate::watch::writing`, `crate::watch::our_write`), as for the kernel's write.
+/// Each title side is held against the runtime's changes of mapping for the copy
+/// ([`crate::watch::title_memory_reading_now`]), so a view found mapped stays mapped.
+pub(crate) fn wine(src: *const u8, dst: *mut u8, len: usize, title: Title) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        if len == 0 || !wine_on() {
+            return false;
+        }
+        let from_title = title != Title::Destination;
+        let into_title = title != Title::Source;
+        if (from_title && !crate::regions::in_title_reserved(src as usize, len))
+            || (into_title && !crate::regions::in_title_reserved(dst as usize, len))
+        {
+            return false;
+        }
+        // Held for the copy; taken without waiting (a change under way: the kernel copies).
+        let _source = if from_title {
+            match crate::watch::title_memory_reading_now(src as usize, len) {
+                Some(held) => Some(held),
+                None => return false,
+            }
+        } else {
+            None
+        };
+        let _destination = if into_title {
+            match crate::watch::title_memory_reading_now(dst as usize, len) {
+                Some(held) => Some(held),
+                None => return false,
+            }
+        } else {
+            None
+        };
+        install();
+        // SAFETY: each side is mapped memory of ours or lies in one of the title's
+        // reservations, held against changes of its mapping; a fault in the copy goes to the
+        // routine's failure return (the handler above), and the destination is written only
+        // where the caller would have had the kernel write it.
+        let done = crate::vmcalls::timed(
+            || unsafe { larp_copy_wine(dst, src, len) } == 0,
+            |_| crate::vmcalls::Vm::ReadInPlace,
+        );
+        let row = &WINE_COPIES[usize::from(!done)];
+        row[0].fetch_add(1, Relaxed);
+        row[1].fetch_add(len as u64, Relaxed);
+        if done && from_title {
+            step_read(how::WINE);
+        }
+        done
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let _ = (src, dst, len, title);
+        false
+    }
+}
+
+/// The once-a-minute line of [`wine`]'s copies, with the Mac defaults; nothing when it is off.
+pub(crate) fn wine_line(minutes: f64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if !wine_on() {
+        return;
+    }
+    let [made, faulted] = WINE_COPIES.each_ref().map(|r| [r[0].swap(0, Relaxed), r[1].swap(0, Relaxed)]);
+    tracing::info!(
+        "title memory copies in the process under Wine: {:.0} a minute ({:.1} MB), {:.0} a minute given back \
+         to the kernel because a page faulted ({:.1} MB)",
+        made[0] as f64 / minutes,
+        made[1] as f64 / 1e6 / minutes,
+        faulted[0] as f64 / minutes,
+        faulted[1] as f64 / 1e6 / minutes,
+    );
 }

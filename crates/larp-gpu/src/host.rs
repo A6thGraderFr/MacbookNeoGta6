@@ -2347,7 +2347,7 @@ fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<()> {
         device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS12, (&raw mut options).cast(), size_of_val(&options) as u32)
     };
     if let Err(e) = res {
-        return Err(windows::core::Error::new(
+        return Err(crate::platform::error(
             e.code(),
             &format!("CheckFeatureSupport(D3D12_OPTIONS12) failed, so enhanced barriers could not be queried: {e}"),
         ));
@@ -2366,13 +2366,13 @@ fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<()> {
              the default on a Mac; =require refuses such an adapter)"
         );
     } else if !options.EnhancedBarriersSupported.as_bool() {
-        return Err(windows::core::Error::new(
+        return Err(crate::platform::error(
             DXGI_ERROR_UNSUPPORTED,
             "the adapter reports D3D12_OPTIONS12.EnhancedBarriersSupported = false, which the layer requires",
         ));
     }
     device.cast::<ID3D12Device10>().map_err(|e| {
-        windows::core::Error::new(
+        crate::platform::error(
             e.code(),
             "the host device is no ID3D12Device10 (D3D12 enhanced barriers: a texture made in a layout), which the \
              layer requires",
@@ -2382,7 +2382,7 @@ fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<()> {
         .cast::<ID3D12GraphicsCommandList7>()
         .map(drop)
         .map_err(|e| {
-            windows::core::Error::new(
+            crate::platform::error(
                 e.code(),
                 "the host device's command lists are no ID3D12GraphicsCommandList7 (D3D12 enhanced barriers), \
                  which the layer requires",
@@ -12781,6 +12781,13 @@ fn read_to(src: *const u8, dst: *mut u8, len: usize, in_place: bool) -> bool {
     if in_place && crate::safecopy::read(src, dst, len) {
         return true;
     }
+    // Under Wine with the Mac defaults: in the process all the same, as Wine
+    // 9.20 and later read their own process; older Wines stop every thread
+    // of the process for the kernel's read on macOS (`crate::safecopy::wine`).
+    let title = if in_place { crate::safecopy::Title::Source } else { crate::safecopy::Title::Both };
+    if crate::safecopy::wine(src, dst, len, title) {
+        return true;
+    }
     if !in_place {
         crate::safecopy::not_in_place(0, len);
         crate::safecopy::step_read(crate::safecopy::how::TITLE_DST);
@@ -12850,7 +12857,16 @@ pub(crate) fn write_mapped(dst: *mut u8, src: *const u8, len: usize) {
     };
     // (timed with `crate::vmcalls` in diagnostics builds)
     let write = |at: usize, n: usize| crate::vmcalls::timed(|| write(at, n), |_| crate::vmcalls::Vm::Write);
-    if len == 0 || write(dst as usize, len) {
+    if len == 0 {
+        return;
+    }
+    // Under Wine with the Mac defaults: in the process, with no wineserver
+    // request (`crate::safecopy::wine`); a page that faults sends the whole
+    // range the old way below.
+    if wine && crate::safecopy::wine(src, dst, len, crate::safecopy::Title::Destination) {
+        return;
+    }
+    if write(dst as usize, len) {
         return;
     }
     for_pieces(dst as usize, len, 64 << 10, |at, n| {

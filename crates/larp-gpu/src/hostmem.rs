@@ -402,8 +402,12 @@ pub(crate) fn second() {
     if !passed && now < WRITTEN.load(Ordering::Relaxed) + every.as_millis() as u64 {
         return;
     }
-    WRITTEN.store(now, Ordering::Relaxed);
+    let before = WRITTEN.swap(now, Ordering::Relaxed);
     line(groups, passed, mac);
+    // Beside it, what the in-process copies under Wine made (`crate::safecopy::wine`).
+    if mac {
+        crate::safecopy::wine_line(now.saturating_sub(before).max(1) as f64 / 60_000.0);
+    }
 }
 
 /// How often the line is written in a log that is not a debug one, with the

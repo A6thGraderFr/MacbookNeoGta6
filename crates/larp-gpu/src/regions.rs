@@ -443,6 +443,22 @@ fn committed_heap(base: usize, len: usize, kind: u32, flags: u64, protect: u32) 
     COMMITTED.add(base, len);
 }
 
+/// Every reservation of the title's (`XMemVirtualAlloc`), as [`reserved`] is told of them:
+/// title memory, never a thread's stack or the host's own memory (while the title keeps
+/// it). In-place copies under Wine stay inside one of these (`crate::safecopy::wine`).
+static TITLE: RangeSet<TITLE_INLINE> = RangeSet::new();
+
+/// [`TITLE`]'s ranges kept without a lock: the title makes a few dozen reservations, and a
+/// placeholder's parts lie inside the placeholder's (not added again).
+const TITLE_INLINE: usize = 64;
+
+/// Whether all of `[at, at + len)` lies in one reservation of the title's; a `len` of 0
+/// asks about the byte at `at`.
+#[inline]
+pub(crate) fn in_title_reserved(at: usize, len: usize) -> bool {
+    TITLE.contains(at, len)
+}
+
 /// Whether all of `[at, at + len)` is memory the GPU owns;
 /// a `len` of 0 asks about the byte at `at`.
 pub(crate) fn owned(at: usize, len: usize) -> bool {
@@ -835,6 +851,7 @@ pub fn reserved(base: usize, len: usize, kind: u32, flags: u64, protect: u32, ti
         return;
     }
     RESERVED.fetch_add(1, Relaxed);
+    TITLE.add(base, len);
     own(base, len, kind, flags, protect, title_placed);
     wc_heap(base, len, kind, flags, protect);
     coherent(base, len, protect);

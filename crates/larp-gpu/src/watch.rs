@@ -1305,6 +1305,27 @@ fn write_told(at: usize, len: usize) {
     crate::texevents::ours(at, len);
 }
 
+thread_local! {
+    /// Whether this thread holds the guards' lock across a write of ours into title memory
+    /// ([`our_write`]): the write handler then leaves a fault alone ([`install`]).
+    static HOLDS_GUARDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// [`HOLDS_GUARDS`] set while it lives.
+struct HeldGuards(bool);
+
+impl HeldGuards {
+    fn new() -> HeldGuards {
+        HeldGuards(HOLDS_GUARDS.replace(true))
+    }
+}
+
+impl Drop for HeldGuards {
+    fn drop(&mut self) {
+        HOLDS_GUARDS.set(self.0);
+    }
+}
+
 /// [`writing`] and then our own write `write` into title memory `[at, at +
 /// len)` (`crate::host::write_mapped` of what shaders wrote), with the
 /// guards' lock held from the opening until the bytes are in. `write` may
@@ -1335,7 +1356,10 @@ pub(crate) fn our_write<R>(at: usize, len: usize, write: impl FnOnce() -> R) -> 
     open(&mut g, at, end);
     #[cfg(feature = "diagnostics")]
     unobserve(at, end);
-    let r = write();
+    let r = {
+        let _held = HeldGuards::new();
+        write()
+    };
     drop(g);
     // In the heap fed in the card's memory: the bytes go up to it too.
     crate::heapfeed::layer_wrote(at, len);
@@ -1556,6 +1580,14 @@ fn install_gap() {
         if CHANGING.get() != 0 {
             return EXCEPTION_CONTINUE_SEARCH;
         }
+        // A copy in place (`crate::safecopy`) on a thread that holds a read of
+        // title memory ([`title_memory_reading_now`]): a change waiting here
+        // would wait for that read, and the read for this fault, for good.
+        // Its fault goes to the copy's failure return; the kernel copies.
+        // SAFETY: the system passes the faulting thread's context.
+        if READS_HELD.get() > 0 && crate::safecopy::at_copy(unsafe { (*(*info).ContextRecord).Rip }) {
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
         use std::sync::atomic::Ordering::Relaxed;
         let (what, at) = (r.ExceptionInformation[0], r.ExceptionInformation[1]);
         const READ: usize = 0;
@@ -1648,7 +1680,29 @@ pub fn title_memory_remapping(at: usize, len: usize) -> Remapping {
 }
 
 /// What a read of title memory in place holds ([`title_memory_reading`]).
-pub struct Reading(#[allow(dead_code)] Span);
+pub struct Reading(#[allow(dead_code)] Span, #[allow(dead_code)] ReadHeld);
+
+thread_local! {
+    /// How many [`Reading`]s this thread holds: a fault of a copy in place while it holds one
+    /// does not wait for changes ([`install_gap`]).
+    static READS_HELD: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts a [`Reading`] in [`READS_HELD`] while it lives.
+struct ReadHeld;
+
+impl ReadHeld {
+    fn new() -> ReadHeld {
+        READS_HELD.set(READS_HELD.get() + 1);
+        ReadHeld
+    }
+}
+
+impl Drop for ReadHeld {
+    fn drop(&mut self) {
+        READS_HELD.set(READS_HELD.get().saturating_sub(1));
+    }
+}
 
 /// For reading title memory `[at, at + len)` in place: until what it
 /// returns is dropped, the runtime changes no mapping of those bytes, so
@@ -1660,7 +1714,7 @@ pub fn title_memory_reading(at: usize, len: usize) -> Reading {
     while s.changes.iter().any(|c| meet(c.1, c.2, at, end)) {
         s = spans_wait(s, crate::stall::Doing::ReadingWait, at);
     }
-    Reading(s.read(at, end))
+    Reading(s.read(at, end), ReadHeld::new())
 }
 
 /// [`title_memory_reading`] if it can be had at once: `None` while the
@@ -1672,7 +1726,7 @@ pub fn title_memory_reading_now(at: usize, len: usize) -> Option<Reading> {
     if s.changes.iter().any(|c| meet(c.1, c.2, at, end)) {
         return None;
     }
-    Some(Reading(s.read(at, end)))
+    Some(Reading(s.read(at, end), ReadHeld::new()))
 }
 
 /// The runtime mapped or unmapped title memory `[at, at + len)`: what it
@@ -1756,6 +1810,13 @@ fn install() {
             || r.NumberParameters < 2
             || r.ExceptionInformation[0] != WRITE
         {
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+        // This thread holds the guards' lock ([`our_write`]): taking it again
+        // would never end. The fault is not a guard's (the write's range was
+        // opened under that lock); an in-process copy under Wine
+        // (`crate::safecopy::wine`) goes to its failure return.
+        if HOLDS_GUARDS.get() {
             return EXCEPTION_CONTINUE_SEARCH;
         }
         let at = r.ExceptionInformation[1];

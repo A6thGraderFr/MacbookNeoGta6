@@ -152,6 +152,142 @@ fn ask_wine() -> Option<WineHost> {
     }
 }
 
+/// `MapViewOfFile3` and `UnmapViewOfFile2`, the calls that map a view in
+/// place of a placeholder and take it away leaving one, looked up rather
+/// than imported: Wine before 9.0 has neither (the free Game Porting
+/// Toolkit build is Wine 7.7), and an import of them would keep
+/// `larp.exe` from loading there at all.
+pub struct Placeholders {
+    pub map_view: MapViewOfFile3,
+    pub unmap_view: UnmapViewOfFile2,
+}
+
+/// `MapViewOfFile3` (windows-sys' declaration of it).
+pub type MapViewOfFile3 = unsafe extern "system" fn(
+    windows_sys::Win32::Foundation::HANDLE,
+    windows_sys::Win32::Foundation::HANDLE,
+    *const std::ffi::c_void,
+    u64,
+    usize,
+    u32,
+    u32,
+    *mut windows_sys::Win32::System::Memory::MEM_EXTENDED_PARAMETER,
+    u32,
+) -> windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS;
+
+/// `UnmapViewOfFile2` (windows-sys' declaration of it).
+pub type UnmapViewOfFile2 = unsafe extern "system" fn(
+    windows_sys::Win32::Foundation::HANDLE,
+    windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS,
+    u32,
+) -> windows_sys::core::BOOL;
+
+/// The host's placeholder calls, if its placeholders work ([`placeholders`]).
+/// `None` on Wine before 9.0, and with `LARP_PLACEHOLDERS=0` (for trying
+/// that path on Windows): the title's physical pages are then mapped
+/// without placeholders (`larp_hle` xmem: plain reservations, released
+/// and reserved again around each view).
+pub fn placeholder_calls() -> Option<&'static Placeholders> {
+    probed().as_ref().ok()
+}
+
+/// Whether the host has the memory placeholders the title's memory is
+/// mapped with by default (`larp_hle` xmem: its physical pages are views of
+/// sections mapped in place of placeholders, `MEM_RESERVE_PLACEHOLDER`,
+/// `MapViewOfFile3` with `MEM_REPLACE_PLACEHOLDER`), tried once on 64 KiB of
+/// the process's own: `Err` names what is missing, and the title's memory
+/// is then mapped without them. Windows has them since 10 1803 and Wine
+/// since 9.0. Wine 8.0 (CrossOver 23) refuses the placeholder and Wine 7.7
+/// (Apple's toolkit, Whisky) exports neither call.
+pub fn placeholders() -> Result<(), &'static str> {
+    probed().as_ref().map(drop).map_err(|e| *e)
+}
+
+fn probed() -> &'static Result<Placeholders, &'static str> {
+    static PROBED: OnceLock<Result<Placeholders, &'static str>> = OnceLock::new();
+    PROBED.get_or_init(probe)
+}
+
+fn probe() -> Result<Placeholders, &'static str> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+    use windows_sys::Win32::System::Memory::{
+        CreateFileMappingW, MEM_RELEASE, MEM_REPLACE_PLACEHOLDER, MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS,
+        PAGE_READWRITE, VirtualAlloc2, VirtualFree,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    const BYTES: usize = 64 << 10;
+    if matches!(std::env::var("LARP_PLACEHOLDERS").as_deref().map(str::trim), Ok("0" | "off")) {
+        return Err("turned off with LARP_PLACEHOLDERS=0");
+    }
+    // SAFETY: plain lookups in modules every process has loaded; the two
+    // functions have these signatures (windows-sys' declarations of them).
+    let calls = [c"kernelbase.dll", c"kernel32.dll"].iter().find_map(|module| unsafe {
+        let handle = GetModuleHandleA(module.as_ptr().cast());
+        if handle.is_null() {
+            return None;
+        }
+        let map_view = GetProcAddress(handle, c"MapViewOfFile3".as_ptr().cast())?;
+        let unmap_view = GetProcAddress(handle, c"UnmapViewOfFile2".as_ptr().cast())?;
+        Some(Placeholders {
+            map_view: std::mem::transmute::<unsafe extern "system" fn() -> isize, MapViewOfFile3>(map_view),
+            unmap_view: std::mem::transmute::<unsafe extern "system" fn() -> isize, UnmapViewOfFile2>(unmap_view),
+        })
+    });
+    let Some(calls) = calls else {
+        return Err("MapViewOfFile3 is not exported");
+    };
+    // SAFETY: a fresh reservation of our own, released below.
+    let at = unsafe {
+        VirtualAlloc2(
+            GetCurrentProcess(),
+            std::ptr::null(),
+            BYTES,
+            MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
+            PAGE_NOACCESS,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if at.is_null() {
+        return Err("a placeholder reservation (MEM_RESERVE_PLACEHOLDER) is refused");
+    }
+    // SAFETY: plain section creation.
+    let section =
+        unsafe { CreateFileMappingW(INVALID_HANDLE_VALUE, std::ptr::null(), PAGE_READWRITE, 0, BYTES as u32, std::ptr::null()) };
+    let mut replaced = false;
+    if !section.is_null() {
+        // SAFETY: maps our section over exactly our placeholder.
+        let view = unsafe {
+            (calls.map_view)(section, GetCurrentProcess(), at, 0, BYTES, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, std::ptr::null_mut(), 0)
+        };
+        replaced = view.Value == at;
+        if !view.Value.is_null() {
+            // SAFETY: our view; unmapped whole, it leaves no placeholder.
+            unsafe { (calls.unmap_view)(GetCurrentProcess(), view, 0) };
+        }
+        // SAFETY: our handle.
+        unsafe { CloseHandle(section) };
+    }
+    if !replaced {
+        // SAFETY: our placeholder, still there.
+        unsafe { VirtualFree(at, 0, MEM_RELEASE) };
+        return Err("a section view cannot replace a placeholder (MapViewOfFile3, MEM_REPLACE_PLACEHOLDER)");
+    }
+    Ok(calls)
+}
+
+/// An error of `code` whose `message` goes to the log. Not
+/// `windows::core::Error::new`: that hands the message to
+/// `RoOriginateErrorW`, which Wine before 11.0 has only as a stub (CrossOver
+/// 24 and 25, Apple's toolkit): calling it ends the process, so a refused
+/// device would end the run without its reason. On Windows the message
+/// also stays with the error.
+pub fn error(code: windows::core::HRESULT, message: &str) -> windows::core::Error {
+    tracing::error!("{message}");
+    if on_wine() { windows::core::Error::from_hresult(code) } else { windows::core::Error::new(code, message) }
+}
+
 /// The macOS major version of a Darwin kernel release: Darwin 20 to 24
 /// are macOS 11 to 15; from Darwin 25 Apple names the macOS by the year
 /// (macOS 26 "Tahoe" is Darwin 25, macOS 27 Darwin 26).

@@ -307,6 +307,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "larp-native"
+version = "0.1.0"
+dependencies = [
+ "larp-pe",
+ "libc",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
 name = "larp-pe"
 version = "0.1.0"
 dependencies = [

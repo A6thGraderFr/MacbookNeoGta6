@@ -28,12 +28,18 @@ jobs:
           key: larp-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - name: Build larp.exe (release)
         run: cargo build --release -p larp
+      - name: Build the memory copy check (tools/wine-copy-check)
+        continue-on-error: true
+        run: cargo build --release --manifest-path tools/wine-copy-check/Cargo.toml
       - name: Gather
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force out/bin | Out-Null
           Copy-Item target/release/larp.exe out/bin/
           Copy-Item -Recurse target/shader-replace out/bin/shader-replace
+          if (Test-Path tools/wine-copy-check/target/release/wine-copy-check.exe) {
+            Copy-Item tools/wine-copy-check/target/release/wine-copy-check.exe out/bin/
+          }
       - name: SDL3 (controllers)
         continue-on-error: true
         shell: pwsh
@@ -57,9 +63,17 @@ jobs:
         with:
           name: larp-windows-bin
           path: kit
+      - name: bcryptprimitives.dll for Wine before 9.0 (mac/prng)
+        continue-on-error: true
+        run: |
+          sudo apt-get install -y -q gcc-mingw-w64-x86-64
+          rustup target add x86_64-pc-windows-gnu
+          cargo build --release --target x86_64-pc-windows-gnu --manifest-path mac/prng/Cargo.toml
+          mkdir -p kit/compat
+          cp mac/prng/target/x86_64-pc-windows-gnu/release/bcryptprimitives.dll kit/compat/
       - name: Pack with the Mac launcher (keeps the launcher executable)
         run: |
-          cp -R mac/. kit/
+          cp "mac/Start on Mac.command" kit/
           cp docs/macos.md kit/README-Mac.md
           chmod +x "kit/Start on Mac.command"
           cd kit && zip -qr ../larp-mac-kit.zip .

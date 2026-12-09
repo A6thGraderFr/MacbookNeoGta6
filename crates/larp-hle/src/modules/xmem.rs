@@ -18,11 +18,11 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP_WRITE, MEM_ADDRESS_REQUIREMENTS, MEM_COMMIT, MEM_DECOMMIT,
-    MEM_EXTENDED_PARAMETER, MEM_MAPPED, MEM_PRESERVE_PLACEHOLDER, MEM_PRIVATE, MEM_RELEASE,
+    MEM_EXTENDED_PARAMETER, MEM_FREE, MEM_MAPPED, MEM_PRESERVE_PLACEHOLDER, MEM_PRIVATE, MEM_RELEASE,
     MEM_REPLACE_PLACEHOLDER, MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, MEMORY_BASIC_INFORMATION,
-    MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, MapViewOfFile3, MemExtendedParameterAddressRequirements,
+    MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, MapViewOfFileEx, MemExtendedParameterAddressRequirements,
     PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE, SEC_COMMIT, SEC_RESERVE, UnmapViewOfFile,
-    UnmapViewOfFile2, VirtualAlloc, VirtualAlloc2, VirtualFree, VirtualProtect, VirtualQueryEx,
+    VirtualAlloc, VirtualAlloc2, VirtualFree, VirtualProtect, VirtualQuery, VirtualQueryEx,
 };
 use windows_sys::Win32::System::ProcessStatus::{
     K32GetPerformanceInfo, K32GetProcessMemoryInfo, PERFORMANCE_INFORMATION,
@@ -72,27 +72,14 @@ pub fn reserve_low4g_cushion() {
     if slot.is_some() {
         return;
     }
-    let mut requirements = MEM_ADDRESS_REQUIREMENTS {
+    let requirements = MEM_ADDRESS_REQUIREMENTS {
         LowestStartingAddress: std::ptr::null_mut(),
         HighestEndingAddress: u32::MAX as usize as *mut c_void,
         Alignment: 0,
     };
-    let mut parameter = MEM_EXTENDED_PARAMETER::default();
-    parameter.Anonymous1._bitfield = MemExtendedParameterAddressRequirements as u64;
-    parameter.Anonymous2.Pointer = (&raw mut requirements).cast();
     for mb in [512usize, 384, 256] {
-        // SAFETY: reserves virtual address space only (no commit).
-        let at = unsafe {
-            VirtualAlloc2(
-                GetCurrentProcess(),
-                std::ptr::null(),
-                mb * MIB,
-                MEM_RESERVE,
-                PAGE_NOACCESS,
-                &mut parameter,
-                1,
-            )
-        };
+        // Reserves virtual address space only (no commit).
+        let at = host_alloc(std::ptr::null_mut(), mb * MIB, MEM_RESERVE, PAGE_NOACCESS, Some(&requirements));
         if !at.is_null() {
             *slot = Some(at as usize);
             tracing::info!(
@@ -135,6 +122,94 @@ fn address_range(flags: u64) -> (usize, usize) {
     (1 << 32, (1 << bits) - 1)
 }
 
+/// The host's placeholder calls, or `None` where it has no placeholders
+/// (Wine before 9.0, such as the free Game Porting Toolkit build's 7.7, or
+/// `LARP_PLACEHOLDERS=0`): a reservation that takes physical pages is then
+/// a plain one, released and reserved again around each view mapped into
+/// it ([`carve`]).
+fn calls() -> Option<&'static larp_gpu::platform::Placeholders> {
+    larp_gpu::platform::placeholder_calls()
+}
+
+/// `VirtualAlloc2`; with `requirements`, at an address of the host's choice
+/// (`base` null) inside them. Wine before 9.0 ignores the requirements and
+/// places the memory anywhere: memory placed outside them is given back
+/// and the range searched for room here instead ([`search`]).
+fn host_alloc(
+    base: *mut c_void,
+    size: usize,
+    kind: u32,
+    protect: u32,
+    requirements: Option<&MEM_ADDRESS_REQUIREMENTS>,
+) -> *mut c_void {
+    let Some(&requirements) = requirements else {
+        // SAFETY: the caller's arguments.
+        return unsafe { VirtualAlloc2(GetCurrentProcess(), base, size, kind, protect, std::ptr::null_mut(), 0) };
+    };
+    let mut asked = requirements;
+    let mut parameter = MEM_EXTENDED_PARAMETER::default();
+    parameter.Anonymous1._bitfield = MemExtendedParameterAddressRequirements as u64;
+    parameter.Anonymous2.Pointer = (&raw mut asked).cast();
+    // SAFETY: the caller's arguments; the parameter points at `asked`,
+    // which outlives the call.
+    let at = unsafe { VirtualAlloc2(GetCurrentProcess(), base, size, kind, protect, &mut parameter, 1) };
+    let (lowest, highest) = (requirements.LowestStartingAddress as usize, requirements.HighestEndingAddress as usize);
+    let align = requirements.Alignment.max(PAGE);
+    let inside = |at: usize| {
+        at >= lowest && at.is_multiple_of(align) && at.checked_add(size.saturating_sub(1)).is_some_and(|last| last <= highest)
+    };
+    if at.is_null() || inside(at as usize) {
+        return at;
+    }
+    // SAFETY: the reservation just made, nothing in it yet.
+    unsafe { VirtualFree(at, 0, MEM_RELEASE) };
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        tracing::warn!(
+            at = format_args!("{at:p}"),
+            lowest = format_args!("{lowest:#x}"),
+            highest = format_args!("{highest:#x}"),
+            "XMemVirtualAlloc: the host placed memory outside the addresses asked for (Wine before 9.0 ignores \
+             them); room is searched for here"
+        );
+    });
+    search(lowest, highest, size, align, kind, protect)
+}
+
+/// The first free stretch of `size` bytes at `align` inside `[lowest,
+/// highest]`, allocated with `kind` and `protect`; null if none is.
+fn search(lowest: usize, highest: usize, size: usize, align: usize, kind: u32, protect: u32) -> *mut c_void {
+    let mut at = lowest.max(PAGE);
+    while at < highest {
+        // SAFETY: MEMORY_BASIC_INFORMATION is plain data.
+        let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: queries the process's own address space into `info`.
+        if unsafe { VirtualQuery(at as *const c_void, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 {
+            break;
+        }
+        let end = (info.BaseAddress as usize).saturating_add(info.RegionSize);
+        if end <= at {
+            break;
+        }
+        let start = at.next_multiple_of(align);
+        if info.State == MEM_FREE && start.checked_add(size).is_some_and(|past| past <= end && past - 1 <= highest) {
+            // SAFETY: free address space, taken at its address.
+            let got = unsafe {
+                VirtualAlloc2(GetCurrentProcess(), start as *const c_void, size, kind, protect, std::ptr::null_mut(), 0)
+            };
+            if got as usize == start {
+                return got;
+            }
+            if !got.is_null() {
+                // SAFETY: what was just allocated, elsewhere.
+                unsafe { VirtualFree(got, 0, MEM_RELEASE) };
+            }
+        }
+        at = end;
+    }
+    std::ptr::null_mut()
+}
+
 pub extern "system" fn XMemVirtualAlloc(
     base: *mut c_void,
     size: usize,
@@ -144,7 +219,7 @@ pub extern "system" fn XMemVirtualAlloc(
 ) -> *mut c_void {
     let (asked_kind, asked_protect) = (kind, protect);
     let (lowest, highest) = address_range(flags);
-    let mut requirements = MEM_ADDRESS_REQUIREMENTS {
+    let requirements = MEM_ADDRESS_REQUIREMENTS {
         LowestStartingAddress: lowest as *mut c_void,
         HighestEndingAddress: highest as *mut c_void,
         Alignment: if kind & (PAGES_2M | PAGES_64K_BIT) == PAGES_2M {
@@ -178,12 +253,18 @@ pub extern "system" fn XMemVirtualAlloc(
     if on_demand {
         kind &= !MEM_COMMIT;
     }
-    if placeholder {
-        kind |= MEM_RESERVE | MEM_RESERVE_PLACEHOLDER;
+    // Without the host's placeholders the reservation is a plain one
+    // ([`calls`]).
+    let placeholders = calls().is_some();
+    if !placeholders {
+        kind &= !MEM_RESERVE_PLACEHOLDER;
     }
-    let mut parameter = MEM_EXTENDED_PARAMETER::default();
-    parameter.Anonymous1._bitfield = MemExtendedParameterAddressRequirements as u64;
-    parameter.Anonymous2.Pointer = (&raw mut requirements).cast();
+    if placeholder {
+        kind |= MEM_RESERVE;
+        if placeholders {
+            kind |= MEM_RESERVE_PLACEHOLDER;
+        }
+    }
     // Address requirements apply to reservations at an address of our choice.
     let constrained = base.is_null();
     if constrained {
@@ -191,40 +272,15 @@ pub extern "system" fn XMemVirtualAlloc(
         // The GPU side copies only the pages the title wrote since its last
         // copy (`larp_gpu`, decision 0007); placeholders cannot be
         // watched (their physical-page views are copied whole).
-        if kind & MEM_RESERVE_PLACEHOLDER == 0 {
+        if !placeholder && kind & MEM_RESERVE_PLACEHOLDER == 0 {
             kind |= MEM_WRITE_WATCH;
         }
     }
-    // SAFETY: the title's own arguments, cleaned of console bits; the
-    // parameter points at `requirements`, which outlives the call.
-    let mut at = unsafe {
-        VirtualAlloc2(
-            GetCurrentProcess(),
-            base,
-            size,
-            kind,
-            protect,
-            if constrained {
-                &mut parameter
-            } else {
-                std::ptr::null_mut()
-            },
-            constrained.into(),
-        )
-    };
+    // The title's own arguments, cleaned of console bits.
+    let mut at = host_alloc(base, size, kind, protect, constrained.then_some(&requirements));
     if at.is_null() && constrained && flags & ADDRESS_32BIT != 0 && release_low4g_cushion() {
-        // SAFETY: same arguments, retrying into the freshly freed low-4GiB cushion.
-        at = unsafe {
-            VirtualAlloc2(
-                GetCurrentProcess(),
-                base,
-                size,
-                kind,
-                protect,
-                &mut parameter,
-                1,
-            )
-        };
+        // Same arguments, retrying into the freshly freed low-4GiB cushion.
+        at = host_alloc(base, size, kind, protect, Some(&requirements));
     }
     if at.is_null() {
         let error = std::io::Error::last_os_error();
@@ -260,8 +316,12 @@ pub extern "system" fn XMemVirtualAlloc(
     }
     // What physical pages are mapped into, for their places
     // (`Physical::wanted`).
-    if kind & MEM_RESERVE_PLACEHOLDER != 0 && !at.is_null() {
-        physical().reservations.insert(at as usize, size);
+    if (placeholder || kind & MEM_RESERVE_PLACEHOLDER != 0) && !at.is_null() {
+        let mut physical = physical();
+        physical.reservations.insert(at as usize, size);
+        if !placeholders {
+            physical.pieces.insert(at as usize, size);
+        }
     }
     at
 }
@@ -269,7 +329,6 @@ pub extern "system" fn XMemVirtualAlloc(
 /// Logs the largest free gap and large occupied regions (>= 32 MiB) below 4 GiB
 /// when a 32-bit `XMemVirtualAlloc` fails.
 fn log_low4g_map() {
-    use windows_sys::Win32::System::Memory::MEM_FREE;
     let mut addr: usize = 0;
     let limit: usize = 1usize << 32;
     let mut max_free: usize = 0;
@@ -511,20 +570,24 @@ const PAGE: usize = 64 << 10;
 
 /// Whether physical pages live in private memory while one address at
 /// most shows them (see above): under Wine with the Mac defaults, or as
-/// `LARP_PRIVATE_PAGES` says (`0` off, `1` on). Decided at the title's
-/// first allocation of pages and kept for the run.
+/// `LARP_PRIVATE_PAGES` says (`0` off, `1` on); never where the host has
+/// no placeholders ([`calls`]: Wine before 9.0), which private memory takes
+/// the place of. Decided at the title's first allocation of pages and kept
+/// for the run.
 fn private_pages() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = match std::env::var("LARP_PRIVATE_PAGES").as_deref().map(str::trim) {
+        let asked = match std::env::var("LARP_PRIVATE_PAGES").as_deref().map(str::trim) {
             Ok("0") => false,
             Ok("1") => true,
             _ => crate::platform::on_wine() && crate::platform::mac_defaults(),
         };
+        let on = asked && calls().is_some();
         tracing::info!(
             on,
+            placeholders = calls().is_some(),
             "physical pages: kept in private memory, which the system can compress, while one address shows them \
-             (LARP_PRIVATE_PAGES)"
+             (LARP_PRIVATE_PAGES; needs the host's placeholders)"
         );
         on
     })
@@ -747,6 +810,10 @@ struct Physical {
     /// The placeholders known to cover exactly a range (`map` needs no
     /// split there).
     placeholders: Placeholders,
+    /// Without the host's placeholders ([`calls`]): the plain reservations
+    /// of ours the title's physical-page reservations are made of, by
+    /// start: their length. Views lie between them ([`carve`]).
+    pieces: BTreeMap<usize, usize>,
 }
 
 /// Placeholders known to cover exactly `[start, start + len)`, by start:
@@ -1332,14 +1399,82 @@ fn lift(physical: &mut Physical, at: usize) {
         return;
     };
     larp_gpu::title_memory_view_again(at, size);
-    // SAFETY: a view we mapped; it becomes a placeholder again.
-    let unmapped = larp_gpu::mapping_call(true, || unsafe {
-        UnmapViewOfFile2(GetCurrentProcess(), MEMORY_MAPPED_VIEW_ADDRESS { Value: at as *mut c_void }, MEM_PRESERVE_PLACEHOLDER)
-    });
-    if unmapped != 0 {
-        physical.placeholders.one(at, size);
-    }
+    unmap_view(physical, at, size);
     larp_gpu::title_memory_view_call(false, size / PAGE, physical.views.len());
+}
+
+/// Takes the view of `size` bytes at `at` away, its range left reserved: a
+/// placeholder of exactly it, or without the host's placeholders a plain
+/// reservation of its own ([`Physical::pieces`]). Whether it went.
+fn unmap_view(physical: &mut Physical, at: usize, size: usize) -> bool {
+    let view = MEMORY_MAPPED_VIEW_ADDRESS { Value: at as *mut c_void };
+    match calls() {
+        Some(calls) => {
+            // SAFETY: a view we mapped; it becomes a placeholder again.
+            let unmapped = larp_gpu::mapping_call(true, || unsafe {
+                (calls.unmap_view)(GetCurrentProcess(), view, MEM_PRESERVE_PLACEHOLDER)
+            }) != 0;
+            if unmapped {
+                physical.placeholders.one(at, size);
+            }
+            unmapped
+        }
+        None => {
+            // SAFETY: a view we mapped.
+            let unmapped = larp_gpu::mapping_call(true, || unsafe { UnmapViewOfFile(view) }) != 0;
+            if unmapped {
+                reserve_piece(physical, at, size);
+            }
+            unmapped
+        }
+    }
+}
+
+/// Without the host's placeholders: frees `[base, base + len)` for a view.
+/// Each reservation of ours meeting the range is released whole (only a
+/// whole reservation can be) and its parts outside the range are reserved
+/// again at once. Until the view is mapped the range is free address
+/// space: an allocation of another thread landing there in that moment
+/// makes the mapping fail (and the title see a failed call).
+fn carve(physical: &mut Physical, base: usize, len: usize) {
+    if len == 0 {
+        return;
+    }
+    let end = base + len;
+    let first = physical.pieces.range(..=base).next_back().filter(|&(&at, &size)| at + size > base).map(|(&at, _)| at);
+    let hit: Vec<usize> = first.into_iter().chain(physical.pieces.range(base + 1..end).map(|(&at, _)| at)).collect();
+    for at in hit {
+        let Some(size) = physical.pieces.remove(&at) else {
+            continue;
+        };
+        // SAFETY: a reservation of ours, which holds no view (views lie
+        // between them).
+        unsafe { VirtualFree(at as *mut c_void, 0, MEM_RELEASE) };
+        if at < base {
+            reserve_piece(physical, at, base - at);
+        }
+        if at + size > end {
+            reserve_piece(physical, end, at + size - end);
+        }
+    }
+}
+
+/// Without the host's placeholders: reserves `[at, at + len)`, a
+/// reservation of its own ([`Physical::pieces`]); lost if something else
+/// took the range in the moment it was free.
+fn reserve_piece(physical: &mut Physical, at: usize, len: usize) -> bool {
+    // SAFETY: address space of the title's reservation, free just now.
+    let got = unsafe { VirtualAlloc(at as *const c_void, len, MEM_RESERVE, PAGE_NOACCESS) };
+    if got as usize == at {
+        physical.pieces.insert(at, len);
+        return true;
+    }
+    if !got.is_null() {
+        // SAFETY: what was just reserved, elsewhere.
+        unsafe { VirtualFree(got, 0, MEM_RELEASE) };
+    }
+    tracing::debug!(at = format_args!("{at:#x}"), len, "physical pages: a stretch of a reservation could not be reserved again");
+    false
 }
 
 /// Joins the placeholders `[base, base + len)` lies over into one of
@@ -1348,6 +1483,11 @@ fn lift(physical: &mut Physical, at: usize) {
 /// ends, and those between are joined. Whether it is one now. None of that
 /// asks the server anything under Wine.
 fn join(physical: &mut Physical, base: usize, len: usize) -> bool {
+    // Without placeholders `map` releases whatever reservations lie under
+    // the range ([`carve`]).
+    if calls().is_none() {
+        return true;
+    }
     if physical.placeholders.exact(base, len) {
         return true;
     }
@@ -1384,12 +1524,15 @@ fn join(physical: &mut Physical, base: usize, len: usize) -> bool {
 /// view cut, a neighbour joined), and the GPU side is told nothing of it
 /// but the view.
 fn map(physical: &mut Physical, base: usize, len: usize, slice: Slice, fresh: (usize, usize)) -> bool {
+    let Some(calls) = calls() else {
+        return map_without_placeholders(physical, base, len, slice, fresh);
+    };
     // SAFETY: maps the section in place of the placeholder that is exactly
     // the range; changes nothing where there is none.
     // (Timed with larp_gpu's memory-map calls in diagnostics builds.)
     let replace = || {
         larp_gpu::mapping_call(false, || unsafe {
-            MapViewOfFile3(
+            (calls.map_view)(
                 slice.section.0,
                 GetCurrentProcess(),
                 base as *const c_void,
@@ -1455,11 +1598,38 @@ fn map(physical: &mut Physical, base: usize, len: usize, slice: Slice, fresh: (u
     }
     // A view now: no placeholder there.
     physical.placeholders.forget(base, len);
-    if !commit(base, len, &slice) {
-        // SAFETY: the view just mapped, back to a placeholder.
-        if unsafe { UnmapViewOfFile2(GetCurrentProcess(), view, MEM_PRESERVE_PLACEHOLDER) } != 0 {
-            physical.placeholders.one(base, len);
+    shown(physical, base, len, slice, fresh)
+}
+
+/// [`map`] without the host's placeholders: the reservations under the
+/// range are released, what of them lies outside it reserved again
+/// ([`carve`]), and the view mapped in the gap.
+fn map_without_placeholders(physical: &mut Physical, base: usize, len: usize, slice: Slice, fresh: (usize, usize)) -> bool {
+    carve(physical, base, len);
+    let offset = (slice.index * PAGE) as u64;
+    // SAFETY: maps our section at an address of the title's reservation,
+    // free just now.
+    let view = larp_gpu::mapping_call(false, || unsafe {
+        MapViewOfFileEx(slice.section.0, FILE_MAP_WRITE, (offset >> 32) as u32, offset as u32, len, base as *const c_void)
+    });
+    if view.Value as usize != base {
+        let error = std::io::Error::last_os_error();
+        if !view.Value.is_null() {
+            // SAFETY: the view just mapped, elsewhere.
+            unsafe { UnmapViewOfFile(view) };
         }
+        reserve_piece(physical, base, len);
+        tracing::warn!(address = format_args!("{base:#x}"), len, %error, "physical pages: mapping failed (no placeholders)");
+        return false;
+    }
+    shown(physical, base, len, slice, fresh)
+}
+
+/// What follows the view of `slice` mapped over `[base, base + len)`: its
+/// pages committed, the GPU side told, the view recorded.
+fn shown(physical: &mut Physical, base: usize, len: usize, slice: Slice, fresh: (usize, usize)) -> bool {
+    if !commit(base, len, &slice) {
+        unmap_view(physical, base, len);
         return false;
     }
     // New contents, read-write: the GPU side's copies no longer guard it.
@@ -1596,21 +1766,9 @@ fn unmap(physical: &mut Physical, base: usize, len: usize) {
         if gone_end < at + size {
             larp_gpu::title_memory_view_again(gone_end, at + size - gone_end);
         }
-        // SAFETY: a view we mapped; it becomes a placeholder again.
-        let unmapped = larp_gpu::mapping_call(true, || unsafe {
-            UnmapViewOfFile2(
-                GetCurrentProcess(),
-                MEMORY_MAPPED_VIEW_ADDRESS {
-                    Value: at as *mut c_void,
-                },
-                MEM_PRESERVE_PLACEHOLDER,
-            )
-        });
-        // A placeholder of exactly the view's range (what is mapped again
-        // of it below splits it).
-        if unmapped != 0 {
-            physical.placeholders.one(at, size);
-        }
+        // A placeholder (or a reservation) of exactly the view's range (what
+        // is mapped again of it below splits it).
+        unmap_view(physical, at, size);
         larp_gpu::title_memory_view_call(false, size / PAGE, physical.views.len());
         let again = base.saturating_sub(at) + (at + size).saturating_sub(end);
         if again > 0 {

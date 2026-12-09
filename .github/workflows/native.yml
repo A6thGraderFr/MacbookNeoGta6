@@ -1,0 +1,45 @@
+name: Native port
+
+# Tests crates/larp-native, the Windows platform rebuilt over POSIX for
+# running the title with no Wine (docs/native-macos.md): on Linux x86-64,
+# and as an x86-64 macOS program under Rosetta on an Apple silicon runner,
+# which is how it runs on the Mac.
+on:
+  push:
+    paths:
+      - "crates/larp-native/**"
+      - "crates/larp-pe/**"
+      - "Cargo.lock"
+      - ".github/workflows/native.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup show
+      - name: Test larp-native
+        run: cargo test -p larp-native
+      - name: Test larp-native (release)
+        run: cargo test -p larp-native --release
+
+  macos-rosetta:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rosetta 2
+        run: softwareupdate --install-rosetta --agree-to-license || true
+      - name: Rust toolchain (rust-toolchain.toml) and the x86-64 macOS target
+        run: |
+          rustup show
+          rustup target add x86_64-apple-darwin
+      - name: Test larp-native as an x86-64 program under Rosetta
+        run: |
+          uname -m
+          cargo test -p larp-native --target x86_64-apple-darwin -- --test-threads=1
+          cargo test -p larp-native --target x86_64-apple-darwin
