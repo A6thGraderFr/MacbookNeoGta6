@@ -15,7 +15,9 @@ Nothing here has run on a Mac yet.
 - **Native (no Wine at all): started, far from running the game.** `crates/larp-native` now
   provides the Windows platform's bottom layers on POSIX, tested with real code: Windows
   memory and sections, a PE image mapper, TEBs and TLS at `gs`, and Windows exceptions from
-  signals (vectored handlers, the title's own `__try`/`__except`/`__finally`). What remains:
+  signals (vectored handlers, the title's own `__try`/`__except`/`__finally`), and a title
+  started like a Windows process. Its 42 tests pass in CI on Linux and on an Apple silicon
+  Mac under Rosetta. What remains:
   the title's C runtime imports, `larp-hle`/`larp-gpu` off the `windows` crate, and a Metal
   back end in place of D3D12. Plan and state: [docs/native-macos.md](docs/native-macos.md).
 - **Where the code is:** all work is in `main`. PRs 1, 2, 4, 5 and 6 came from
@@ -229,7 +231,8 @@ CI (`.github/workflows/native.yml`) also runs them on an Apple silicon Mac under
 first runs found three platform differences, all fixed: `shm_open` refuses `O_CLOEXEC` on
 macOS; macOS will not map shared memory copy-on-write (such views are now private copies);
 Rust's 8 KiB per-thread signal stack is too small for a debug build's fault handler on Linux
-(threads that can fault get 128 KiB: `exception::signal::ensure_alt_stack`).
+(threads that can fault get 128 KiB: `exception::signal::ensure_alt_stack`). CI is green on
+both since `7a467bd`.
 - `vm`: `VirtualAlloc`/`Free`/`Protect`/`Query` over `mmap`, guard pages, write watching,
   placeholders, address requirements.
 - `section`: file mappings over `memfd`/`shm_open`, views into placeholders (`xmem`'s shape).

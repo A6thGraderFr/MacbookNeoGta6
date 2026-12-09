@@ -30,9 +30,8 @@ affiliated with or endorsed by any game developer or publisher.
 
 Full guide, log reading and troubleshooting: **[docs/macos.md](docs/macos.md)**.
 
-Running with no Wine at all is being built: the Windows memory, executable loading, threads
-and exceptions larp needs now exist for macOS (`crates/larp-native`), but the game does not
-run that way yet. Plan and state: **[docs/native-macos.md](docs/native-macos.md)**.
+Running with no Wine at all is being built, but the game does not run that way yet: see
+**[Running without Wine](#running-without-wine-in-progress)** below.
 
 ## What this fork changes
 
@@ -93,6 +92,43 @@ main memory in a temporary file on macOS, so when RAM runs out macOS writes it t
 compressing it. The fix that keeps every texture and effect is letting the GPU read game memory
 directly; the `host device: unified memory` log line says whether D3DMetal allows it. Details:
 [docs/macos.md](docs/macos.md#why-it-needs-so-much-memory).
+
+---
+
+## Running without Wine (in progress)
+
+The long-term plan is to drop Wine and run larp as a real macOS program (Rosetta still runs
+its x86-64 code, and the game's). The bottom layer, the parts of Windows that larp and the
+game's code stand on, is rebuilt over macOS in **`crates/larp-native`**. **The game does not
+run this way yet.**
+
+| Part | State |
+|---|---|
+| Windows memory: `VirtualAlloc`/`Protect`/`Query`, placeholders, write watching, guard pages | ✅ Done, tested |
+| Shared-memory sections and views (the shape of the console's memory API) | ✅ Done, tested |
+| Loading Windows executables: relocations, imports, TLS, exception tables | ✅ Done, tested |
+| Threads: TEB/PEB at `gs`, per-thread TLS, TLS callbacks | ✅ Done, tested |
+| Windows exceptions from macOS signals: vectored handlers, `__try`/`__except`/`__finally`, unwinding | ✅ Done, tested |
+| Starting a title like Windows starts a process, `KUSER_SHARED_DATA` | ✅ Done, tested |
+| The game's C runtime (`ucrtbase`, `vcruntime`) | ❌ Not started |
+| larp's own code (`larp-hle`, `larp-gpu`) off the Windows API | ❌ Not started |
+| A Metal renderer in place of D3D12 | ❌ Not started (the largest part) |
+
+The **Native port** workflow (`.github/workflows/native.yml`) runs its 42 tests on Linux and on
+an Apple silicon Mac as an x86-64 program under Rosetta; **both pass**. Its first Mac runs
+found three things macOS does differently (shared memory flags, copy-on-write views of shared
+memory, signal-stack sizes), all fixed. To run the tests on your own Mac (Rosetta installed:
+`softwareupdate --install-rosetta --agree-to-license`):
+
+```bash
+rustup target add x86_64-apple-darwin
+```
+
+```bash
+cargo test -p larp-native --target x86_64-apple-darwin
+```
+
+How it works, what is left and the known caveats: **[docs/native-macos.md](docs/native-macos.md)**.
 
 ---
 

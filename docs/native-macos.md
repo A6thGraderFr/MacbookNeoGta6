@@ -13,7 +13,8 @@ silicon Mac, as an x86-64 program under Rosetta**. The first CI runs found three
 differences, all fixed: macOS' `shm_open` refuses `O_CLOEXEC`; macOS will not map a
 shared-memory object copy-on-write (those views are now private copies); and Rust gives each
 thread an 8 KiB signal stack on most x86-64 Linux machines, which a debug build's fault handler
-overflows (threads that can fault now get 128 KiB of their own).
+overflows (threads that can fault now get 128 KiB of their own). **All 42 tests now pass on
+both.**
 
 ## What is done: `crates/larp-native`
 
