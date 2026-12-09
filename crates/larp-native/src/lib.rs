@@ -17,8 +17,15 @@
 //!   protections);
 //! - [`teb`]: each title thread's TEB, where the title's code finds it
 //!   (`gs:[0x30]`, `gs:[0x58]`), and its TLS slots;
-//! - [`abi`]: calls between the System V world (Rust on macOS) and the
-//!   Windows x64 world (the title), both ways.
+//! - [`exception`]: structured exception handling: faults become Windows
+//!   exceptions, dispatched and unwound through the title's own unwind
+//!   tables, plus `setjmp`/`longjmp`;
+//! - [`process`]: loads a title image and runs its entry point on a title
+//!   thread;
+//! - [`crt`]: the title's C runtime (the `ucrtbase` and `api-ms-win-crt-*`
+//!   functions, and the C parts of `vcruntime140`), in Rust;
+//! - [`shared`]: memory shared with the title, such as the
+//!   `KUSER_SHARED_DATA` page.
 //!
 //! Everything is built and tested on Linux x86-64 as well, where the same
 //! code runs (the CI machines and this repository's container are Linux).
@@ -26,6 +33,8 @@
 //!
 //! See `docs/native-macos.md` for the whole plan and what is done.
 
+#[cfg(all(unix, target_arch = "x86_64"))]
+pub mod crt;
 #[cfg(all(unix, target_arch = "x86_64"))]
 pub mod exception;
 #[cfg(all(unix, target_arch = "x86_64"))]

@@ -15,11 +15,14 @@ Nothing here has run on a Mac yet.
 - **Native (no Wine at all): started, far from running the game.** `crates/larp-native` now
   provides the Windows platform's bottom layers on POSIX, tested with real code: Windows
   memory and sections, a PE image mapper, TEBs and TLS at `gs`, and Windows exceptions from
-  signals (vectored handlers, the title's own `__try`/`__except`/`__finally`), and a title
-  started like a Windows process. Its 42 tests pass in CI on Linux and on an Apple silicon
-  Mac under Rosetta. What remains:
-  the title's C runtime imports, `larp-hle`/`larp-gpu` off the `windows` crate, and a Metal
-  back end in place of D3D12. Plan and state: [docs/native-macos.md](docs/native-macos.md).
+  signals (vectored handlers, the title's own `__try`/`__except`/`__finally`), a title
+  started like a Windows process, and now **the title's C runtime** (832 `ucrtbase`/`vcruntime140`
+  functions, in Rust; see "Done (native port, layer 2)"). The 42 tests of the first layer pass
+  in CI on Linux and on an Apple silicon Mac under Rosetta; with the C runtime's 24, all 66
+  pass on Linux, and CI's run of that commit is their first on a Mac. What remains: C++
+  exceptions and `msvcp140` (if the title imports them), `larp-hle`/`larp-gpu` off the
+  `windows` crate, and a Metal back end in place of D3D12. Plan and state:
+  [docs/native-macos.md](docs/native-macos.md).
 - **Where the code is:** all work is in `main`. PRs 1, 2, 4, 5 and 6 came from
   `claude/intelligent-goodall-9g1pou`, PR 3 from `claude/adoring-pasteur-wiqe0c`, and four
   commits went straight to `main` from that second branch.
@@ -251,8 +254,33 @@ both since `7a467bd`.
   touching the System V red zone, so larp's own code can be resumed by its vectored handlers).
 - Test exe: `crates/larp-native/tests/fixtures/title.c`, built freestanding by `build.sh`
   there (clang + lld-link, no Windows SDK), checked in as `title.exe`.
-- Not done: the title's CRT imports (`ucrtbase`/`vcruntime` bind to the host's on Windows),
-  `larp-hle`/`larp-gpu` off the `windows` crate, Metal. See `docs/native-macos.md`.
+- Not done then: the title's CRT imports (now layer 2, below), `larp-hle`/`larp-gpu` off the
+  `windows` crate, Metal. See `docs/native-macos.md`.
+
+## Done (native port, layer 2: the title's C runtime, `crates/larp-native/src/crt`)
+On Windows a title's `ucrtbase`/`api-ms-win-crt-*` and `vcruntime140` imports bind to the
+host's DLLs; natively `crt` provides them: 832 functions, about 9,600 lines of Rust.
+`crt::bind(dll, symbol)` answers for any of the runtime's DLL names by function name.
+Chosen over mapping Wine's PE `ucrtbase`, which would have needed a large `ntdll` first.
+- Windows behaviour where POSIX differs: 32-bit `long`, UTF-16 `wchar_t`, Windows `errno`
+  values, a `printf`/`scanf` engine over Windows `va_list`s (`%I64d`, `%ls`, Windows' `%p` and
+  `%a`, `-nan(ind)`, each entry point's truncation rules), Windows `stat`/`tm`/`_finddata`
+  layouts, `FILE` text mode, Windows' `rand`, the control word over MXCSR.
+- `setjmp`/`longjmp` in `exception/jump.rs`: a `longjmp` with a frame unwinds there with
+  `STATUS_LONGJUMP`, running the `__finally` blocks between; also `RtlUnwind`, `_local_unwind`.
+- Hooks for larp: `set_path_mapper` (title paths to host paths; by default only `\` to `/`),
+  `set_command_line`, `set_exit_handler`.
+- Tests: 24 in `crt/tests.rs`, calling every area through the exported addresses with the
+  Windows convention. `title.exe` now imports from `vcruntime140.dll` and four
+  `api-ms-win-crt-*` DLLs (import libraries made by `build.sh`) and calls them from its own
+  code: a variadic `snprintf` wrapper, `qsort` with its comparator, the heap and strings, and a
+  `longjmp` through three `__finally` blocks. 66 tests on Linux, 0 failures in 40 runs and in
+  release; clippy clean for Linux and both macOS targets; the crate still checks for Windows.
+- Not in it: C++ exception handling (`_CxxThrowException`, `__CxxFrameHandler3/4`), RTTI
+  casts, `msvcp140`, `_beginthreadex` (belongs with `CreateThread`), `fscanf`, `_get_osfhandle`,
+  `_spawn*`/`_popen`. The locale is always C, multibyte is UTF-8, text mode does not add `\r`
+  on writing, and invalid parameters warn and fail with `EINVAL` (Windows would end the
+  process) unless the title set a handler.
 
 ## Native macOS: what builds today (no Wine)
 Checked with `cargo check --target x86_64-apple-darwin` (clang standing in for Apple's C

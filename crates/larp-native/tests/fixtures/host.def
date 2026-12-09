@@ -3,4 +3,3 @@ EXPORTS
     host_add
     host_note
     host_raise
-    __C_specific_handler

@@ -22,14 +22,17 @@ extern "win64" fn unimplemented() -> usize {
     panic!("the title called an import the test did not give it");
 }
 
-/// Binds the fixture's imports to the functions above.
+/// Binds the fixture's imports: host.dll's to the functions above, the C
+/// runtime's to larp-native's.
 pub(crate) fn bind(dll: &str, symbol: &ImportSymbol) -> usize {
+    if crate::crt::is_crt_dll(dll) {
+        return crate::crt::bind(dll, symbol).unwrap_or_else(|| panic!("the C runtime has no {symbol}"));
+    }
     assert!(dll.eq_ignore_ascii_case("host.dll"));
     match symbol.to_string().as_str() {
         "host_add" => host_add as *const () as usize,
         "host_note" => host_note as *const () as usize,
         "host_raise" => crate::exception::raise_exception as *const () as usize,
-        "__C_specific_handler" => crate::exception::c_specific_handler as *const () as usize,
         _ => unimplemented as *const () as usize,
     }
 }

@@ -110,14 +110,15 @@ run this way yet.**
 | Threads: TEB/PEB at `gs`, per-thread TLS, TLS callbacks | ✅ Done, tested |
 | Windows exceptions from macOS signals: vectored handlers, `__try`/`__except`/`__finally`, unwinding | ✅ Done, tested |
 | Starting a title like Windows starts a process, `KUSER_SHARED_DATA` | ✅ Done, tested |
-| The game's C runtime (`ucrtbase`, `vcruntime`) | ❌ Not started |
+| The game's C runtime (`ucrtbase`, `api-ms-win-crt-*`, the C parts of `vcruntime140`): 832 functions | ✅ Done, tested (C++ exceptions and `msvcp140` not yet) |
 | larp's own code (`larp-hle`, `larp-gpu`) off the Windows API | ❌ Not started |
 | A Metal renderer in place of D3D12 | ❌ Not started (the largest part) |
 
-The **Native port** workflow (`.github/workflows/native.yml`) runs its 42 tests on Linux and on
-an Apple silicon Mac as an x86-64 program under Rosetta; **both pass**. Its first Mac runs
-found three things macOS does differently (shared memory flags, copy-on-write views of shared
-memory, signal-stack sizes), all fixed. To run the tests on your own Mac (Rosetta installed:
+The **Native port** workflow (`.github/workflows/native.yml`) runs its 66 tests on Linux and on
+an Apple silicon Mac as an x86-64 program under Rosetta. The 42 from before the C runtime pass
+on both; its first Mac runs found three things macOS does differently (shared memory flags,
+copy-on-write views of shared memory, signal-stack sizes), all fixed. The C runtime's 24 pass
+on Linux; the workflow's run of the commit that added them is their first on a Mac. To run the tests on your own Mac (Rosetta installed:
 `softwareupdate --install-rosetta --agree-to-license`):
 
 ```bash

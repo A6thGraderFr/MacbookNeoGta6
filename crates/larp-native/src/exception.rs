@@ -32,6 +32,7 @@
 
 pub mod context;
 mod cspecific;
+mod jump;
 pub mod signal;
 pub mod unwind;
 
@@ -41,6 +42,7 @@ use std::sync::{RwLock, RwLockReadGuard};
 
 pub use context::{Context, M128, XmmSaveArea, capture_context, restore_context};
 pub use cspecific::c_specific_handler;
+pub use jump::{JumpBuffer, longjmp, setjmp};
 pub use unwind::{UNW_FLAG_CHAININFO, UNW_FLAG_EHANDLER, UNW_FLAG_NHANDLER, UNW_FLAG_UHANDLER, Unwound, virtual_unwind};
 
 use crate::image::RuntimeFunction;
@@ -55,6 +57,8 @@ pub const STATUS_ILLEGAL_INSTRUCTION: u32 = 0xC000_001D;
 pub const STATUS_NONCONTINUABLE_EXCEPTION: u32 = 0xC000_0025;
 pub const STATUS_INVALID_DISPOSITION: u32 = 0xC000_0026;
 pub const STATUS_UNWIND: u32 = 0xC000_0027;
+/// The unwind `longjmp` starts (its record's first parameter is the jump buffer).
+pub const STATUS_LONGJUMP: u32 = 0x8000_0026;
 pub const STATUS_FLOAT_DENORMAL_OPERAND: u32 = 0xC000_008D;
 pub const STATUS_FLOAT_DIVIDE_BY_ZERO: u32 = 0xC000_008E;
 pub const STATUS_FLOAT_INEXACT_RESULT: u32 = 0xC000_008F;
@@ -359,6 +363,10 @@ pub unsafe fn unwind(
         }
         context = next;
     }
+    if record.code == STATUS_LONGJUMP && record.number_parameters >= 1 {
+        // SAFETY: `longjmp` passes its jump buffer, live in a frame above.
+        jump::resume_at(&mut context, unsafe { &*(record.information[0] as *const JumpBuffer) });
+    }
     context.rax = return_value;
     context.rip = target_ip;
     // The dispatches whose contexts lie below the target are over.
@@ -484,6 +492,48 @@ pub unsafe extern "win64" fn rtl_unwind_ex(
         "mov rdx, r8",
         "mov rcx, r9",
         "mov r8, [rsp+0x5a0]",
+        "mov r9, rsp",
+        "call {unwind}",
+        "ud2",
+        unwind = sym unwind_from,
+    )
+}
+
+/// `RtlUnwind`: [`rtl_unwind_ex`] from the caller's context.
+///
+/// # Safety
+/// As [`unwind`].
+#[unsafe(naked)]
+pub unsafe extern "win64" fn rtl_unwind(target_frame: u64, target_ip: u64, record: *mut ExceptionRecord, return_value: u64) {
+    core::arch::naked_asm!(
+        save_caller_context!(),
+        "mov rdi, rcx",
+        "mov rsi, rdx",
+        "mov rdx, r8",
+        "mov rcx, r9",
+        "xor r8d, r8d",
+        "mov r9, rsp",
+        "call {unwind}",
+        "ud2",
+        unwind = sym unwind_from,
+    )
+}
+
+/// `_local_unwind(frame, target)`: what the compiler calls to leave a
+/// `__try` block by `goto`, `return` or `break`, running the `__finally`
+/// blocks on the way: `RtlUnwind(frame, target, NULL, 0)`.
+///
+/// # Safety
+/// As [`unwind`].
+#[unsafe(naked)]
+pub unsafe extern "win64" fn local_unwind(frame: u64, target: u64) {
+    core::arch::naked_asm!(
+        save_caller_context!(),
+        "mov rdi, rcx",
+        "mov rsi, rdx",
+        "xor edx, edx",
+        "xor ecx, ecx",
+        "xor r8d, r8d",
         "mov r9, rsp",
         "call {unwind}",
         "ud2",
