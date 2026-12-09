@@ -14,9 +14,10 @@ differences, all fixed: macOS' `shm_open` refuses `O_CLOEXEC`; macOS will not ma
 shared-memory object copy-on-write (those views are now private copies); and Rust gives each
 thread an 8 KiB signal stack on most x86-64 Linux machines, which a debug build's fault handler
 overflows (threads that can fault now get 128 KiB of their own). **The 42 tests of those layers
-pass on both.** The C runtime (below) adds 24, written and run on Linux, where all 66 pass.
-They have not run on a Mac yet: for that commit GitHub assigned no Apple silicon runner in four
-attempts (a capacity shortage), so the Mac job was cancelled before its first step.
+pass on both.** The C runtime (below) adds 24 and running a whole program 3 more, written and
+run on Linux, where all 69 pass. They have not run on a Mac yet: for the C runtime's commit
+GitHub assigned no Apple silicon runner in four attempts (a capacity shortage), so the Mac job
+was cancelled before its first step.
 
 ## What is done: `crates/larp-native`
 
@@ -40,6 +41,22 @@ It imports C runtime functions from `vcruntime140.dll` and four `api-ms-win-crt-
 MSVC-built title does, and calls them: its own variadic `snprintf` wrapper over
 `__stdio_common_vsprintf`, `qsort` with its own comparator, the heap and string functions, and
 a `longjmp` from three frames down that runs the three `__finally` blocks on its way.
+
+**A whole Windows program runs natively.** `tests/fixtures/hello.c`, built by the same script as
+`hello.exe`, is a console program that imports only the C runtime and starts the way an
+MSVC-built one does (`_configure_narrow_argv`, `__p___argc`/`__p___argv`, then
+`exit(main(...))`). The `run` example loads it with `process::load`, binds its imports with
+`crt::bind`, runs it with `Title::run` and exits with its exit code; it prints its arguments, a
+`qsort`, heap strings, `printf` formats, Windows' `rand`, the time and `HOME`, catches a
+null-pointer write in its own `__except`, and says goodbye from an `atexit` function:
+
+```bash
+cargo run -p larp-native --example run -- crates/larp-native/tests/fixtures/hello.exe
+```
+
+`tests/run_example.rs` runs it that way and checks its output and exit codes, and CI runs it on
+Linux and on the Mac. A program that imports anything larp-native does not provide (any
+`kernel32.dll` function, for now) is refused with the list of what is missing.
 
 Run the tests (Linux x86-64):
 
@@ -121,8 +138,10 @@ itself was the smaller job.
 ## What is left, in order
 
 1. **Bind the real title's imports to larp's runtime** and start it with `process::load` and
-   `Title::run` (done and tested with the test exe). The C runtime part is done (`crt`); this
-   needs item 2, and whatever of the C runtime's "not in it yet" list the title imports.
+   `Title::run` (done for programs that import only the C runtime: see `hello.exe`). Next is a
+   `kernel32`/`ntdll` layer over `vm`, `section`, `teb` and `exception` (every real program
+   imports some), then item 2, and whatever of the C runtime's "not in it yet" list the title
+   imports.
 2. **`larp-hle` and `larp-gpu` off Windows.** Both use the `windows` crate throughout
    (167k lines together), which does not build for macOS. The memory, section, thread and
    exception calls map onto `larp-native` one for one: `xmem` onto `vm` and `section`, the

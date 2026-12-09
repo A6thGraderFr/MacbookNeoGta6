@@ -27,6 +27,8 @@ jobs:
         run: cargo test -p larp-native
       - name: Test larp-native (release)
         run: cargo test -p larp-native --release
+      - name: Run a Windows program natively (hello.exe, no Wine)
+        run: cargo run -p larp-native --example run -- crates/larp-native/tests/fixtures/hello.exe from Linux
 
   macos-rosetta:
     runs-on: macos-latest
@@ -43,3 +45,7 @@ jobs:
           uname -m
           cargo test -p larp-native --target x86_64-apple-darwin -- --test-threads=1
           cargo test -p larp-native --target x86_64-apple-darwin
+      - name: Run a Windows program natively on the Mac (hello.exe, no Wine)
+        run: |
+          cargo run -p larp-native --target x86_64-apple-darwin --example run -- \
+            crates/larp-native/tests/fixtures/hello.exe from macOS

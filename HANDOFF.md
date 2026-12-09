@@ -17,9 +17,11 @@ native port (`crates/larp-native`, no Wine at all). Nothing here has run on a Ma
   memory and sections, a PE image mapper, TEBs and TLS at `gs`, and Windows exceptions from
   signals (vectored handlers, the title's own `__try`/`__except`/`__finally`), a title
   started like a Windows process, and now **the title's C runtime** (832 `ucrtbase`/`vcruntime140`
-  functions, in Rust; see "Done (native port, layer 2)"). The 42 tests of the first layer pass
-  in CI on Linux and on an Apple silicon Mac under Rosetta; with the C runtime's 24, all 66
-  pass on Linux. **The C runtime has not run on a Mac yet:** for its commit (`b0497c9`) GitHub
+  functions, in Rust; see "Done (native port, layer 2)"), and **a whole Windows console program
+  now runs natively** (`hello.exe` through the `run` example: printf, qsort, the heap, atexit,
+  and its own `__except` catching a segfault). The 42 tests of the first layer pass
+  in CI on Linux and on an Apple silicon Mac under Rosetta; with the C runtime's 24 and the
+  `run` example's 3, all 69 pass on Linux. **The C runtime has not run on a Mac yet:** for its commit (`b0497c9`) GitHub
   assigned no Apple silicon runner in four attempts ("not acquired by Runner of type hosted",
   a capacity notice for macOS arm64), so the macos-rosetta job was cancelled with no step run
   and the Native port run shows as failed. Re-run it from the Actions tab, or run
@@ -287,6 +289,20 @@ Chosen over mapping Wine's PE `ucrtbase`, which would have needed a large `ntdll
   `_spawn*`/`_popen`. The locale is always C, multibyte is UTF-8, text mode does not add `\r`
   on writing, and invalid parameters warn and fail with `EINVAL` (Windows would end the
   process) unless the title set a handler.
+
+## Done (native port: a Windows program runs natively)
+- `crates/larp-native/tests/fixtures/hello.c` → `hello.exe` (built by `build.sh`, which now makes
+  one import library per C runtime DLL, the functions both fixtures use; `title.exe` came out
+  byte-identical). It imports only the C runtime and starts as an MSVC program does.
+- `crates/larp-native/examples/run.rs`: `cargo run -p larp-native --example run -- <exe> [args]`
+  loads a program, binds its imports with `crt::bind`, runs it and exits with its code; imports
+  it cannot bind are listed and the program is not started (exit 3).
+- `crates/larp-native/tests/run_example.rs` (3 tests) runs the built example on `hello.exe` and
+  checks every output line and the exit codes; CI runs `hello.exe` as a step on Linux and on the
+  Mac, so its output is in the logs. On Linux: works, 69 tests pass, also in release.
+- Next for real programs: `kernel32`/`ntdll` functions over `vm`/`section`/`teb`/`exception`
+  (every MSVC program's start-up imports some: `GetModuleHandleW`, `QueryPerformanceCounter`,
+  `IsProcessorFeaturePresent`, ...).
 
 ## Native macOS: what builds today (no Wine)
 Checked with `cargo check --target x86_64-apple-darwin` (clang standing in for Apple's C

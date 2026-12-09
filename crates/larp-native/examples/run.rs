@@ -1,0 +1,97 @@
+//! Runs a Windows x64 console program natively, without Wine: maps it with
+//! larp-native's loader, binds its imports to larp-native's C runtime,
+//! starts it as Windows starts a process, and exits with its exit code.
+//!
+//! ```text
+//! cargo run -p larp-native --example run -- crates/larp-native/tests/fixtures/hello.exe [arguments...]
+//! ```
+//!
+//! On a Mac, build it for Intel (Rosetta runs it, and the program's code):
+//!
+//! ```text
+//! cargo run -p larp-native --target x86_64-apple-darwin --example run -- crates/larp-native/tests/fixtures/hello.exe
+//! ```
+//!
+//! Programs that import anything but the C runtime (`kernel32.dll`, say)
+//! are refused with the list of what is missing: larp-native has no
+//! `kernel32` layer yet.
+
+#[cfg(all(unix, target_arch = "x86_64"))]
+fn main() -> std::process::ExitCode {
+    use std::process::ExitCode;
+
+    use larp_native::{crt, process};
+    use larp_pe::ImportSymbol;
+
+    let mut args = std::env::args().skip(1);
+    let Some(path) = args.next() else {
+        eprintln!("usage: run <program.exe> [arguments...]");
+        return ExitCode::from(2);
+    };
+    let rest: Vec<String> = args.collect();
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("run: cannot read {path}: {e}");
+            return ExitCode::from(2);
+        }
+    };
+
+    let name = std::path::Path::new(&path).file_name().map_or(path.clone(), |n| n.to_string_lossy().into_owned());
+    crt::set_command_line(&name, &rest.iter().map(String::as_str).collect::<Vec<_>>());
+
+    let mut missing = Vec::new();
+    let mut bind = |dll: &str, symbol: &ImportSymbol| {
+        crt::bind(dll, symbol).unwrap_or_else(|| {
+            missing.push(format!("{dll}!{symbol}"));
+            unbound as *const () as usize
+        })
+    };
+    let title = match process::load(&bytes, process::Options::default(), &mut bind) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("run: cannot load {path}: {e}");
+            return ExitCode::from(3);
+        }
+    };
+    if !missing.is_empty() {
+        eprintln!("run: {path} imports {} function(s) larp-native does not provide yet:", missing.len());
+        for m in &missing {
+            eprintln!("    {m}");
+        }
+        return ExitCode::from(3);
+    }
+
+    // SAFETY: every import is bound to larp-native's C runtime.
+    let code = match unsafe { title.run() }.map(std::thread::JoinHandle::join) {
+        Ok(Ok(code)) => code,
+        Ok(Err(_)) => {
+            eprintln!("run: the program's thread panicked");
+            return ExitCode::from(4);
+        }
+        Err(e) => {
+            eprintln!("run: cannot start {path}: {e}");
+            return ExitCode::from(4);
+        }
+    };
+    // A program normally ends through `exit`; one whose entry point
+    // returns ends the same way: its `atexit` functions, then stdio flushed.
+    let exit = crt::resolve("exit").expect("the C runtime has exit");
+    // SAFETY: the C runtime's `exit`.
+    let exit: unsafe extern "win64" fn(i32) -> ! = unsafe { std::mem::transmute(exit) };
+    // SAFETY: as above.
+    unsafe { exit(code as i32) }
+}
+
+/// What an import larp-native does not provide is bound to (the load is
+/// refused before any of the program runs, so this is never reached).
+#[cfg(all(unix, target_arch = "x86_64"))]
+extern "win64" fn unbound() -> ! {
+    eprintln!("run: the program called a function larp-native does not provide");
+    std::process::abort()
+}
+
+#[cfg(not(all(unix, target_arch = "x86_64")))]
+fn main() {
+    eprintln!("run: larp-native runs Windows programs on x86-64 macOS and Linux only");
+}

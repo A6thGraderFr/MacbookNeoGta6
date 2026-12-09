@@ -27,7 +27,7 @@ for a small Mac, and is building a **native macOS runtime with no Wine at all**.
 | | State |
 |---|---|
 | 🍷 **On Wine** (free Game Porting Toolkit or CrossOver) | Built and packaged as the Mac kit; **not yet run on a Mac** |
-| 🦀 **Without Wine** (`crates/larp-native`) | Windows memory, executables, threads, exceptions and the game's C runtime done and tested; **the game does not run this way yet** |
+| 🦀 **Without Wine** (`crates/larp-native`) | Windows memory, executables, threads, exceptions and the game's C runtime done and tested; **small Windows programs run natively**, the game does not yet |
 | 🪟 **On Windows** | Behaves like upstream larp-amd |
 
 > ⚠️ **Status: untested on real hardware.** It compiles and the launcher is written, but
@@ -145,16 +145,47 @@ run this way yet.**
 | Threads: TEB/PEB at `gs`, per-thread TLS, TLS callbacks | ✅ Done, tested |
 | Windows exceptions from macOS signals: vectored handlers, `__try`/`__except`/`__finally`, unwinding | ✅ Done, tested |
 | Starting a title like Windows starts a process, `KUSER_SHARED_DATA` | ✅ Done, tested |
+| Running a whole Windows console program natively (`run` example, `hello.exe`) | ✅ Works on Linux; first Mac run in CI |
 | The game's C runtime (`ucrtbase`, `api-ms-win-crt-*`, the C parts of `vcruntime140`): 832 functions | ✅ Done, tested (C++ exceptions and `msvcp140` not yet) |
 | larp's own code (`larp-hle`, `larp-gpu`) off the Windows API | ❌ Not started |
 | A Metal renderer in place of D3D12 | ❌ Not started (the largest part) |
 
-The **Native port** workflow (`.github/workflows/native.yml`) runs its 66 tests on Linux and on
-an Apple silicon Mac as an x86-64 program under Rosetta. The 42 from before the C runtime pass
-on both; its first Mac runs found three things macOS does differently (shared memory flags,
-copy-on-write views of shared memory, signal-stack sizes), all fixed. The C runtime's 24 pass
-on Linux; on the Mac they have not run yet, because GitHub had no Apple silicon runner free for
-that commit in four attempts (a capacity shortage on GitHub's side, not a failed test). To run the tests on your own Mac (Rosetta installed:
+### ▶️ Try it: a Windows program, running with no Wine
+
+`hello.exe` (`crates/larp-native/tests/fixtures/hello.c`) is a small Windows x64 console
+program built with the Windows toolchain. larp-native loads it, binds its imports to its own C
+runtime and runs it like Windows would, so its `printf`, `qsort`, `malloc`, `atexit` and its
+own `__try`/`__except` all work, with no Wine and no Windows:
+
+```bash
+cargo run -p larp-native --example run -- crates/larp-native/tests/fixtures/hello.exe hi
+```
+
+```text
+Hello from a Windows x64 program, running natively: no Wine, no Windows.
+argv (2): [hello.exe] [hi]
+qsort with the program's own comparator: 1 3 7 19 42 64 88
+malloc + strcpy_s + strcat_s: "the heap and the secure string functions" (40 characters)
+printf: -9000000000 | 0xdeadbeef | 1.4142135624 | 6.022141e+23 | wide text |  99.5%
+rand after srand(1): 41 18467 (the numbers Windows gives)
+time: 2026-12-09 17:11:04 UTC
+getenv("HOME"): /root
+SEH: __except caught the null-pointer write (exception code 0xc0000005)
+atexit: goodbye from the Windows side
+```
+
+On a Mac, add `--target x86_64-apple-darwin` after `run` (Rosetta runs it). A program that
+imports anything else (`kernel32.dll`, say) is refused with the list of what is missing.
+
+### 🧪 Tests
+
+The **Native port** workflow (`.github/workflows/native.yml`) runs its 69 tests on Linux and on
+an Apple silicon Mac as an x86-64 program under Rosetta, then runs `hello.exe`. The 42 from
+before the C runtime pass on both; its first Mac runs found three things macOS does differently
+(shared memory flags, copy-on-write views of shared memory, signal-stack sizes), all fixed. The
+newer ones pass on Linux; for the C runtime's commit GitHub had no Apple silicon runner free in
+four attempts (a capacity shortage on GitHub's side, not a failed test), so their Mac result is
+still to come. To run the tests on your own Mac (Rosetta installed:
 `softwareupdate --install-rosetta --agree-to-license`):
 
 ```bash
