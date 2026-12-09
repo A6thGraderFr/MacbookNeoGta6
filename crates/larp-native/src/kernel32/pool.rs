@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-use super::object::{WAIT_OBJECT_0, WAIT_TIMEOUT, wait};
+use super::object::{WAIT_ABANDONED_0, WAIT_OBJECT_0, WAIT_TIMEOUT, wait};
 use super::timer::{cancel, due_instant, schedule};
 use super::{INVALID_HANDLE_VALUE, Object, Table, error, fail, object};
 use crate::crt::exports;
@@ -56,6 +56,12 @@ fn queue() -> MutexGuard<'static, Queue> {
 
 fn processors() -> usize {
     super::system::processors().max(1) as usize
+}
+
+/// A pool wait's result as its callback sees it: an abandoned mutex
+/// counts as signaled (the callback's result is signaled or timed out).
+fn signaled(result: u32) -> u32 {
+    if result == WAIT_ABANDONED_0 { WAIT_OBJECT_0 } else { result }
 }
 
 /// Runs `job` on a pool worker.
@@ -660,7 +666,7 @@ unsafe extern "win64" fn SetThreadpoolWaitEx(handle: usize, target: usize, timeo
     let ms = unsafe { due_ms(timeout) };
     let spawned = std::thread::Builder::new().name("title wait".into()).spawn(move || {
         super::thread::service_thread_priority();
-        let r = wait(&[target, cancel], false, ms, false);
+        let r = signaled(wait(&[target, cancel], false, ms, false));
         if r != WAIT_OBJECT_0 && r != WAIT_TIMEOUT {
             return; // stopped, or the wait failed
         }
@@ -806,7 +812,7 @@ unsafe extern "win64" fn RegisterWaitForSingleObject(
     let spawned = std::thread::Builder::new().name("title wait".into()).spawn(move || {
         super::thread::service_thread_priority();
         loop {
-            let result = wait(&[target.clone(), r.cancel.clone()], false, ms, false);
+            let result = signaled(wait(&[target.clone(), r.cancel.clone()], false, ms, false));
             if result != WAIT_OBJECT_0 && result != WAIT_TIMEOUT {
                 return;
             }

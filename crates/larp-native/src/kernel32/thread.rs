@@ -18,7 +18,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 
 use super::object::{Apc, WAIT_IO_COMPLETION, changed, key};
 use super::{CURRENT_THREAD, Object, Table, error, fail, new_handle, object};
@@ -47,6 +47,9 @@ pub(crate) struct ThreadState {
     pub(crate) wake: Condvar,
     /// Its queued APCs (taken under the wait lock, then this).
     pub(crate) apcs: Mutex<VecDeque<Apc>>,
+    /// The mutexes it owns (changed under the wait lock, then this), to
+    /// abandon if it ends holding them.
+    pub(crate) mutexes: Mutex<Vec<Weak<Object>>>,
 }
 
 impl ThreadState {
@@ -63,10 +66,12 @@ impl ThreadState {
             description: Mutex::new(Vec::new()),
             wake: Condvar::new(),
             apcs: Mutex::new(VecDeque::new()),
+            mutexes: Mutex::new(Vec::new()),
         }
     }
 
     fn finish(&self, code: u32) {
+        super::object::abandon_mutexes(self);
         changed(key(self), || {
             self.exit_code.store(code, Ordering::Relaxed);
             self.done.store(true, Ordering::Relaxed);

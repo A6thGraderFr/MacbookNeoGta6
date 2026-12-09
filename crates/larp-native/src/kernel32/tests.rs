@@ -267,6 +267,67 @@ fn threads_start_suspended_and_end_through_exit_thread() {
     });
 }
 
+/// Takes the mutex it is given and ends without releasing it.
+unsafe extern "win64" fn take_and_leave(mutex: usize) -> u32 {
+    // SAFETY: on a thread CreateThread started; the test's mutex.
+    unsafe { k32!("WaitForSingleObject": fn(usize, u32) -> u32)(mutex, u32::MAX) }
+}
+
+/// Makes a mutex it owns from the start, ends, and returns its handle.
+unsafe extern "win64" fn create_owned(_: usize) -> u32 {
+    // SAFETY: on a thread CreateThread started.
+    unsafe { k32!("CreateMutexW": fn(usize, i32, *const u16) -> usize)(0, 1, std::ptr::null()) as u32 }
+}
+
+#[test]
+fn a_mutex_whose_owner_ends_is_abandoned() {
+    let _serial = crate::teb::tests::TLS_CALLBACKS.lock().unwrap_or_else(|e| e.into_inner());
+    with_teb(|| {
+        let create_mutex = k32!("CreateMutexW": fn(usize, i32, *const u16) -> usize);
+        let create_event = k32!("CreateEventW": fn(usize, i32, i32, *const u16) -> usize);
+        let create = k32!("CreateThread": fn(usize, usize, usize, usize, u32, *mut u32) -> usize);
+        let wait = k32!("WaitForSingleObject": fn(usize, u32) -> u32);
+        let wait_many = k32!("WaitForMultipleObjects": fn(u32, *const usize, i32, u32) -> u32);
+        let release = k32!("ReleaseMutex": fn(usize) -> i32);
+        let exit_code = k32!("GetExitCodeThread": fn(usize, *mut u32) -> i32);
+        let start = |f: unsafe extern "win64" fn(usize) -> u32, parameter: usize| {
+            // SAFETY: the threads run `f`, which takes `parameter`.
+            let thread = unsafe { create(0, 0, f as *const () as usize, parameter, 0, std::ptr::null_mut()) };
+            assert_eq!(unsafe { wait(thread, u32::MAX) }, 0);
+            let mut code = u32::MAX;
+            // SAFETY: our own out parameter.
+            unsafe { exit_code(thread, &mut code) };
+            code
+        };
+        // SAFETY: plain calls on our own handles.
+        unsafe {
+            let mutex = create_mutex(0, 0, std::ptr::null());
+            assert_eq!(start(take_and_leave, mutex), 0, "the thread took it");
+            assert_eq!(wait(mutex, 0), 0x80, "WAIT_ABANDONED_0");
+            assert_eq!(wait(mutex, 0), 0, "now ours (recursively), no longer abandoned");
+            assert_eq!(release(mutex), 1);
+            assert_eq!(release(mutex), 1);
+            assert_eq!(release(mutex), 0, "released: not the owner any more");
+            assert_eq!(wait(mutex, 0), 0, "nobody left it again");
+            assert_eq!(release(mutex), 1);
+
+            // With bWaitAll, the index of the abandoned mutex.
+            let event = create_event(0, 1, 1, std::ptr::null());
+            let second = create_mutex(0, 0, std::ptr::null());
+            assert_eq!(start(take_and_leave, second), 0);
+            let both = [event, second];
+            assert_eq!(wait_many(2, both.as_ptr(), 1, 0), 0x81);
+            assert_eq!(release(second), 1);
+
+            // A mutex made owned (CREATE_MUTEX_INITIAL_OWNER) by a thread that ends.
+            let owned = start(create_owned, 0) as usize;
+            assert_ne!(owned, 0);
+            assert_eq!(wait(owned, 0), 0x80);
+            assert_eq!(release(owned), 1);
+        }
+    });
+}
+
 #[test]
 fn heaps_keep_sizes_and_zero_on_request() {
     let process_heap = k32!("GetProcessHeap": fn() -> usize);

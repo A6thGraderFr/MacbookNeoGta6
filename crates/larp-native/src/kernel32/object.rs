@@ -35,10 +35,14 @@ pub(crate) struct Mutant {
     /// The owner's thread id, 0 when free.
     owner: AtomicU32,
     recursion: AtomicU32,
+    /// Its owner ended without releasing it; the next wait to take it
+    /// returns `WAIT_ABANDONED_0` (+ its index), as on Windows.
+    abandoned: AtomicBool,
 }
 
-/// `WAIT_OBJECT_0`, `WAIT_IO_COMPLETION`, `WAIT_TIMEOUT`, `WAIT_FAILED`.
+/// `WAIT_OBJECT_0`, `WAIT_ABANDONED_0`, `WAIT_IO_COMPLETION`, `WAIT_TIMEOUT`, `WAIT_FAILED`.
 pub(crate) const WAIT_OBJECT_0: u32 = 0;
+pub(crate) const WAIT_ABANDONED_0: u32 = 0x80;
 pub(crate) const WAIT_IO_COMPLETION: u32 = 0xc0;
 pub(crate) const WAIT_TIMEOUT: u32 = 0x102;
 pub(crate) const WAIT_FAILED: u32 = u32::MAX;
@@ -121,20 +125,50 @@ fn ready(object: &Object, me: u32) -> bool {
     }
 }
 
-/// Takes what a satisfied wait takes (under the lock).
-fn acquire(object: &Object, me: u32) {
-    match object {
+/// Takes what a satisfied wait takes (under the lock); whether it took an
+/// abandoned mutex.
+fn acquire(object: &Arc<Object>, me: &ThreadState) -> bool {
+    match &**object {
         Object::Event(e) if !e.manual => e.signaled.store(false, Ordering::Relaxed),
         Object::Semaphore(s) => {
             s.count.fetch_sub(1, Ordering::Relaxed);
         }
         Object::Mutex(m) => {
-            m.owner.store(me, Ordering::Relaxed);
-            m.recursion.fetch_add(1, Ordering::Relaxed);
+            m.owner.store(me.id, Ordering::Relaxed);
+            if m.recursion.fetch_add(1, Ordering::Relaxed) == 0 {
+                hold(me, object);
+            }
+            return m.abandoned.swap(false, Ordering::Relaxed);
         }
         Object::Timer(t) => t.acquired(),
         Object::Port(p) => p.take(),
         _ => {}
+    }
+    false
+}
+
+/// Lists a mutex `me` now owns, for abandoning if `me` ends holding it.
+fn hold(me: &ThreadState, mutex: &Arc<Object>) {
+    let mut held = me.mutexes.lock().unwrap_or_else(|e| e.into_inner());
+    if !held.iter().any(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(mutex))) {
+        held.push(Arc::downgrade(mutex));
+    }
+}
+
+/// When a thread ends: the mutexes it still owns become free and
+/// abandoned, and their waiters wake (one of them gets `WAIT_ABANDONED_0`).
+pub(crate) fn abandon_mutexes(t: &ThreadState) {
+    let held = std::mem::take(&mut *t.mutexes.lock().unwrap_or_else(|e| e.into_inner()));
+    for o in held.iter().filter_map(Weak::upgrade) {
+        if let Object::Mutex(m) = &*o {
+            changed(key(m), || {
+                if m.owner.load(Ordering::Relaxed) == t.id {
+                    m.recursion.store(0, Ordering::Relaxed);
+                    m.owner.store(0, Ordering::Relaxed);
+                    m.abandoned.store(true, Ordering::Relaxed);
+                }
+            });
+        }
     }
 }
 
@@ -154,12 +188,18 @@ pub(crate) fn wait(objects: &[Arc<Object>], all: bool, ms: u32, alertable: bool)
         if !objects.is_empty() {
             if all {
                 if objects.iter().all(|o| ready(o, me)) {
-                    objects.iter().for_each(|o| acquire(o, me));
-                    break WAIT_OBJECT_0;
+                    // Abandoned: the index of the first abandoned mutex.
+                    let mut abandoned = None;
+                    for (i, o) in objects.iter().enumerate() {
+                        if acquire(o, &state) {
+                            abandoned.get_or_insert(i);
+                        }
+                    }
+                    break abandoned.map_or(WAIT_OBJECT_0, |i| WAIT_ABANDONED_0 + i as u32);
                 }
             } else if let Some(i) = objects.iter().position(|o| ready(o, me)) {
-                acquire(&objects[i], me);
-                break WAIT_OBJECT_0 + i as u32;
+                let base = if acquire(&objects[i], &state) { WAIT_ABANDONED_0 } else { WAIT_OBJECT_0 };
+                break base + i as u32;
             }
         }
         if alertable && !state.apcs.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
@@ -495,23 +535,39 @@ fn is_mutex(o: &Object) -> bool {
 
 fn mutant(owned: bool) -> Object {
     let me = if owned { current_thread_id() } else { 0 };
-    Object::Mutex(Mutant { owner: AtomicU32::new(me), recursion: AtomicU32::new(u32::from(owned)) })
+    Object::Mutex(Mutant {
+        owner: AtomicU32::new(me),
+        recursion: AtomicU32::new(u32::from(owned)),
+        abandoned: AtomicBool::new(false),
+    })
+}
+
+/// A new mutex's handle; one made owned is listed as held by its creator.
+fn new_mutex(name: Option<String>, owned: bool) -> usize {
+    let handle = create(name, || mutant(owned), is_mutex);
+    if owned
+        && let Some(o) = object(handle)
+        && let Object::Mutex(m) = &*o
+        && m.owner.load(Ordering::Relaxed) == current_thread_id()
+    {
+        hold(&current_state(), &o);
+    }
+    handle
 }
 
 unsafe extern "win64" fn CreateMutexW(_attributes: usize, owned: i32, name: *const u16) -> usize {
     // SAFETY: the title's name. (An existing mutex is not taken.)
-    create(unsafe { name_w(name) }, || mutant(owned != 0), is_mutex)
+    new_mutex(unsafe { name_w(name) }, owned != 0)
 }
 
 unsafe extern "win64" fn CreateMutexA(_attributes: usize, owned: i32, name: *const std::ffi::c_char) -> usize {
     // SAFETY: as above.
-    create(unsafe { name_a(name) }, || mutant(owned != 0), is_mutex)
+    new_mutex(unsafe { name_a(name) }, owned != 0)
 }
 
 unsafe extern "win64" fn CreateMutexExW(_attributes: usize, name: *const u16, flags: u32, _access: u32) -> usize {
-    let owned = flags & CREATE_MUTEX_INITIAL_OWNER != 0;
     // SAFETY: as above.
-    create(unsafe { name_w(name) }, || mutant(owned), is_mutex)
+    new_mutex(unsafe { name_w(name) }, flags & CREATE_MUTEX_INITIAL_OWNER != 0)
 }
 
 unsafe extern "win64" fn OpenMutexW(_access: u32, _inherit: i32, name: *const u16) -> usize {
@@ -526,13 +582,15 @@ unsafe extern "win64" fn ReleaseMutex(handle: usize) -> i32 {
     let Object::Mutex(m) = &*o else {
         return fail(error::INVALID_HANDLE, 0);
     };
-    let me = current_thread_id();
+    let me = current_state();
     let released = changed(key(m), || {
-        if m.owner.load(Ordering::Relaxed) != me {
+        if m.owner.load(Ordering::Relaxed) != me.id {
             return false;
         }
         if m.recursion.fetch_sub(1, Ordering::Relaxed) == 1 {
             m.owner.store(0, Ordering::Relaxed);
+            let mut held = me.mutexes.lock().unwrap_or_else(|e| e.into_inner());
+            held.retain(|w| !std::ptr::eq(w.as_ptr(), Arc::as_ptr(&o)));
         }
         true
     });
