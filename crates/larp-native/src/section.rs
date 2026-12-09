@@ -32,7 +32,11 @@ pub struct Section {
 }
 
 fn last_error() -> VmError {
-    match std::io::Error::last_os_error().raw_os_error() {
+    vm_error(&std::io::Error::last_os_error())
+}
+
+fn vm_error(e: &std::io::Error) -> VmError {
+    match e.raw_os_error() {
         Some(libc::ENOMEM | libc::ENOSPC | libc::EMFILE | libc::ENFILE) => VmError::NoMemory,
         _ => VmError::InvalidParameter,
     }
@@ -41,40 +45,76 @@ fn last_error() -> VmError {
 /// An anonymous shared-memory object, already unlinked: it lives as long as
 /// its descriptor and the views of it.
 #[cfg(target_os = "linux")]
-fn anonymous() -> Result<OwnedFd, VmError> {
+pub(crate) fn anonymous() -> std::io::Result<OwnedFd> {
     // SAFETY: a fixed C string; the descriptor returned is owned below.
     let fd = unsafe { libc::memfd_create(c"larp-section".as_ptr(), libc::MFD_CLOEXEC) };
     if fd < 0 {
-        return Err(last_error());
+        return Err(std::io::Error::last_os_error());
     }
     // SAFETY: a new descriptor no one else owns.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
+/// macOS has no `memfd_create`: a POSIX shared-memory object, unlinked as
+/// soon as it is open. Should the system refuse those, an unlinked file in
+/// the temporary directory does the same job (its pages may be written
+/// back to disk, so it is the fallback only).
 #[cfg(not(target_os = "linux"))]
-fn anonymous() -> Result<OwnedFd, VmError> {
+pub(crate) fn anonymous() -> std::io::Result<OwnedFd> {
     use std::sync::atomic::{AtomicU32, Ordering};
     static NEXT: AtomicU32 = AtomicU32::new(0);
+    let mut refused = None;
     // macOS keeps shared-memory names under 32 bytes.
     for _ in 0..16 {
         let name = format!("/larp.{}.{}\0", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
         let mode: libc::c_uint = 0o600;
+        // macOS' shm_open takes only O_RDONLY/O_RDWR, O_CREAT, O_EXCL and
+        // O_TRUNC (O_CLOEXEC makes it fail with EINVAL): close-on-exec is set
+        // with fcntl below.
         // SAFETY: a NUL-terminated name; the descriptor returned is owned below.
-        let fd = unsafe {
-            libc::shm_open(name.as_ptr().cast(), libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC, mode)
-        };
+        let fd = unsafe { libc::shm_open(name.as_ptr().cast(), libc::O_RDWR | libc::O_CREAT | libc::O_EXCL, mode) };
         if fd < 0 {
-            if std::io::Error::last_os_error().raw_os_error() == Some(libc::EEXIST) {
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() == Some(libc::EEXIST) {
                 continue;
             }
-            return Err(last_error());
+            refused = Some(e);
+            break;
         }
-        // SAFETY: the name just created; the object lives on through `fd`.
-        unsafe { libc::shm_unlink(name.as_ptr().cast()) };
+        // SAFETY: the name just created; the object lives on through `fd`,
+        // which no program we start inherits.
+        unsafe {
+            libc::shm_unlink(name.as_ptr().cast());
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
         // SAFETY: a new descriptor no one else owns.
         return Ok(unsafe { OwnedFd::from_raw_fd(fd) });
     }
-    Err(VmError::NoMemory)
+    if let Some(e) = &refused {
+        tracing::warn!("shm_open refused ({e}); sections use a temporary file instead");
+    }
+    temporary_file()
+}
+
+/// An unlinked file in the temporary directory.
+#[cfg(not(target_os = "linux"))]
+fn temporary_file() -> std::io::Result<OwnedFd> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut template = std::env::temp_dir().join("larp-section-XXXXXX").as_os_str().as_bytes().to_vec();
+    template.push(0);
+    // SAFETY: a NUL-terminated, writable template; the descriptor returned
+    // is owned below.
+    let fd = unsafe { libc::mkstemp(template.as_mut_ptr().cast()) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: the file just made; it lives on through `fd`.
+    unsafe {
+        libc::unlink(template.as_ptr().cast());
+        libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+    }
+    // SAFETY: a new descriptor no one else owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
 /// The protections a section may be made with.
@@ -109,7 +149,7 @@ impl Section {
         if size == 0 || !section_protection(protect) {
             return Err(VmError::InvalidParameter);
         }
-        let fd = anonymous()?;
+        let fd = anonymous().map_err(|e| vm_error(&e))?;
         let size = size.next_multiple_of(PAGE as u64);
         let len = libc::off_t::try_from(size).map_err(|_| VmError::InvalidParameter)?;
         // SAFETY: our own descriptor.

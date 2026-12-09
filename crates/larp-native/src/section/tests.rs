@@ -127,3 +127,13 @@ fn file_sections_show_the_file() {
     assert_eq!(std::fs::read(&path).unwrap()[0], 1);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn anonymous_shared_memory_is_available() {
+    use std::os::fd::AsRawFd;
+    // The OS error, if any, is in the message: what CI on a Mac shows.
+    let fd = super::anonymous().expect("anonymous shared memory");
+    // SAFETY: our descriptor.
+    let sized = unsafe { libc::ftruncate(fd.as_raw_fd(), 0x10_0000) };
+    assert_eq!(sized, 0, "ftruncate: {}", std::io::Error::last_os_error());
+}
