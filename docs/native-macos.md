@@ -15,13 +15,24 @@ macOS' `shm_open` refuses `O_CLOEXEC`; macOS will not map a shared-memory object
 copy-on-write (those views are now private copies); and Rust gives each thread an 8 KiB signal
 stack on most x86-64 Linux machines, which a debug build's fault handler overflows (threads
 that can fault now get 128 KiB of their own). **The 42 tests of those layers pass on both.**
-The C runtime (24 tests), running whole programs (4) and `kernel32` (17) bring the total to 87,
-all passing on Linux in debug and release, **and on the Mac**: after two pushes for which GitHub
-had no Apple silicon runner free, the C runtime and `kernel32` passed on their first Mac run
-(`3e1e9bf`), single-threaded and in parallel, and `hello.exe` and `winapi.exe` printed there
-exactly what they print on Linux.
+The C runtime (24 tests), running whole programs (5) and `kernel32` (24, and a 25th on the Mac
+only) bring the total to **95 on Linux and 96 on the Mac**, all passing on Linux in debug and
+release. The previous round (87 tests) passed on its first Mac run (`3e1e9bf`), single-threaded
+and in parallel, with `hello.exe` and `winapi.exe` printing there exactly what they print on
+Linux; this round's Mac run is queued behind GitHub's Apple silicon runners (twice now no
+runner was free and the job was cancelled before it started).
 
-In numbers: **1,300 Windows functions** (832 in the C runtime, 468 in `kernel32`), about 22,000
+**New this round:** the rest of the Windows API a game's start-up and worker threads lean on:
+alertable waits and APCs, waitable timers and timer queues, the thread pool (work, waits,
+timers, I/O, cleanup groups), I/O completion ports, file mappings through `kernel32`, resources
+(`FindResource` and friends, with Windows' language fallback), **loading DLL files from disk**
+(imports, `DllMain`, reference counts, thread notifications, TLS) and `_beginthreadex`. And
+tuning for the MacBook Neo: Windows thread priorities become macOS QoS classes (so the title's
+render and audio threads land on the two performance cores and its background work on the four
+efficiency cores), SRW locks spin briefly before they sleep, a waiter is woken only when what it
+waits on changes, and the crate is built with one code-generation unit in release.
+
+In numbers: **1,397 Windows functions** (836 in the C runtime, 561 in `kernel32`), about 25,500
 lines of Rust.
 
 ## What is done: `crates/larp-native`
@@ -35,8 +46,8 @@ lines of Rust.
 | Process start | `src/process.rs` | starts a title as Windows starts a process: maps the exe, makes the PEB, gives its static TLS index 0, installs the fault handlers, maps `KUSER_SHARED_DATA`, then runs the TLS callbacks with `DLL_PROCESS_ATTACH` and the entry point on a thread with the stack the exe reserves | 1 |
 | Shared user data | `src/shared.rs` | `KUSER_SHARED_DATA` at `0x7ffe0000` (time, tick count, OS version, processor features), read-only to the title, its clocks refreshed every millisecond through a second, writable view of the same page | (in the above) |
 | Exceptions | `src/exception.rs`, `src/exception/` | signals to Windows exceptions: access violations (read/write/execute, guard pages), illegal and privileged instructions, divide by zero and float faults, breakpoints; vectored handlers; the title's `__try`/`__except`/`__finally` through its unwind tables (`RtlVirtualUnwind` with epilogs and chained entries, `__C_specific_handler`, `RtlUnwindEx`, `RtlUnwind`, `_local_unwind`); `RaiseException`; `RtlCaptureContext`/`RtlRestoreContext`; `setjmp`/`longjmp` (a `longjmp` unwinds to the `setjmp` frame, running the `__finally` blocks between, as on Windows); the unhandled-exception filter and a crash report | 9 |
-| C runtime | `src/crt.rs`, `src/crt/` | the title's `ucrtbase`/`api-ms-win-crt-*` imports and the C parts of `vcruntime140`: 832 functions (see "The C runtime" below) | 24 |
-| Windows API | `src/kernel32.rs`, `src/kernel32/` | `kernel32`, `kernelbase`, `ntdll` and the `api-ms-win-core-*` sets: threads, locks, waits, TLS and FLS, virtual memory and heaps, files and the console, clocks and the calendar, system information, modules, code pages and strings: 468 functions (see "The Windows API" below) | 17 |
+| C runtime | `src/crt.rs`, `src/crt/` | the title's `ucrtbase`/`api-ms-win-crt-*` imports and the C parts of `vcruntime140`: 836 functions (see "The C runtime" below) | 24 |
+| Windows API | `src/kernel32.rs`, `src/kernel32/` | `kernel32`, `kernelbase`, `ntdll` and the `api-ms-win-core-*` sets: threads (with QoS), locks, waits and APCs, timers, the thread pool, completion ports, TLS and FLS, virtual memory, heaps and file mappings, files and the console, clocks and the calendar, system information, modules and DLLs from disk, resources, code pages and strings: 561 functions (see "The Windows API" below) | 25 (24 off a Mac) |
 
 The test exe is `tests/fixtures/title.c`, built freestanding by `tests/fixtures/build.sh` (clang,
 lld-link, llvm-dlltool; no Windows SDK) and checked in as `title.exe`. It has imports,
@@ -73,9 +84,25 @@ exit through `ExitProcess`:
 cargo run -p larp-native --example run -- crates/larp-native/tests/fixtures/winapi.exe
 ```
 
-`tests/run_example.rs` runs both programs that way and checks every output line and the exit
-codes, and CI runs both on Linux and on the Mac. A program that imports anything larp-native does
-not provide (`user32.dll`, say) is refused with the list of what is missing.
+**A program that brings its own DLLs runs natively.** `tests/fixtures/everything.c`, built as
+`everything.exe` with `plugin.dll`, `extra.dll` and `refuse.dll` beside it (and resource scripts
+compiled in), checks the rest of the Windows API from its own code in 17 lines: an imported DLL
+whose `DllMain` hears of the process and of a thread starting and ending; `LoadLibrary`,
+`GetProcAddress` and `FreeLibrary` of a DLL that imports the first (which stays loaded); a DLL
+whose `DllMain` refuses (error 1114); resources by name, by number and by language (German,
+and French missing: 1815), and from a DLL loaded as a data file; a waitable timer with an APC
+and a periodic one; `QueueUserAPC` into a waiting thread; 100 packets through a completion port,
+and a file read whose completion arrives there; `ReadFileEx`; the thread pool's work, waits and
+timers; two views of one mapping sharing memory; `_beginthreadex` and `_beginthread`; and
+thread priorities:
+
+```bash
+cargo run -p larp-native --example run -- crates/larp-native/tests/fixtures/everything.exe
+```
+
+`tests/run_example.rs` runs the three programs that way and checks every output line and the
+exit codes, and CI runs all three on Linux and on the Mac. A program that imports anything
+larp-native does not provide (`user32.dll`, say) is refused with the list of what is missing.
 
 Run the tests (Linux x86-64):
 
@@ -125,7 +152,7 @@ itself was the smaller job.
 
 - **Binding:** `crt::bind(dll, symbol)` answers for any of the runtime's DLL names (`ucrtbase`,
   `api-ms-win-crt-*`, `vcruntime140*`, `msvcrt`) by function name, so it does not matter which
-  API set a title imports a function from. `crt::names()` lists the 832 names. The `_l` locale
+  API set a title imports a function from. `crt::names()` lists the 836 names. The `_l` locale
   variants are the plain functions (a Windows x64 callee may ignore a trailing argument).
 - **Where Windows and POSIX differ, Windows wins:** `long` is 32 bits and `wchar_t` UTF-16;
   `errno` values are Windows' (`_errno`, with host errors translated); the `printf` engine reads
@@ -142,14 +169,15 @@ itself was the smaller job.
   `_timespec64_get`), math (libm plus Windows' own `_dclass`, `_fpclass`, 32-bit `lround`),
   `qsort`/`bsearch`, `signal`/`raise`, `setlocale` and friends, and from `vcruntime140`:
   `__C_specific_handler`, `_setjmp`/`longjmp`, `_purecall`, the `std::exception` and
-  `type_info` helpers.
+  `type_info` helpers. Threads: `_beginthreadex`/`_beginthread` over `kernel32`'s
+  `CreateThread` (the handle of a `_beginthread` thread closes itself when the thread ends, as
+  on Windows), `_endthreadex`/`_endthread`.
 - **larp's hooks:** `crt::set_path_mapper` turns the title's paths into host paths (by default
   only `\` becomes `/`; larp must map drive letters and the title's mount names),
   `crt::set_command_line` sets `argv` (by default `title.exe`), and `crt::set_exit_handler`
   says what `exit` and `abort` end with (by default the host process exits).
 - **Not in it yet:** C++ exception handling (`_CxxThrowException`, `__CxxFrameHandler3/4`),
-  RTTI casts (`__RTDynamicCast`), the C++ library (`msvcp140.dll`), `_beginthreadex` (a small
-  addition now that `kernel32` has `CreateThread`), `fscanf` and `scanf` on streams,
+  RTTI casts (`__RTDynamicCast`), the C++ library (`msvcp140.dll`), `fscanf` and `scanf` on streams,
   `_get_osfhandle`/`_open_osfhandle`, `_spawn*`/`_exec*`/`_popen`. A title that imports one of
   these fails to bind it, by name, at load; the real title's import list decides which come
   next.
@@ -158,8 +186,8 @@ itself was the smaller job.
 
 Every real Windows program imports `kernel32.dll`, if only for its start-up
 (`GetModuleHandleW`, `QueryPerformanceCounter`, `IsProcessorFeaturePresent`). `kernel32`
-provides 468 names, 415 functions and 53 of ntdll's `Rtl*`/`Nt*` names for the same ones, over
-`vm`, `teb`, `exception` and the host's threads and files.
+provides 561 names, 503 functions and 58 of ntdll's names (`Rtl*`, `Nt*` and the like) for the same
+ones, over `vm`, `section`, `image`, `teb`, `exception` and the host's threads and files.
 
 - **Binding:** `kernel32::bind(dll, symbol)` answers for `kernel32`, `kernelbase`, `ntdll` and
   every `api-ms-win-core-*` set by function name; `larp_native::bind` tries the C runtime first,
@@ -170,10 +198,39 @@ provides 468 names, 415 functions and 53 of ntdll's `Rtl*`/`Nt*` names for the s
   `InitOnce` a state word. Threads that must wait park on the lock's address (`park.rs`: 128
   stripes, fences so a wake between the check and the sleep is not lost). Nothing is allocated,
   so a lock the program zero-fills or copies works as on Windows. `WaitOnAddress` and the
-  SList functions use the same parking.
-- **Waitable objects** (events, semaphores, mutexes, threads) are checked and taken under one
-  wait lock, so `WaitForMultipleObjects` with `bWaitAll` takes all of them or none. Handles
-  count in fours from `0x1000`; `-1` and `-2` are the current process and thread.
+  SList functions use the same parking. An SRW lock that is taken spins up to 1,024 rounds
+  before it parks (only when there is more than one core): a lock held for a few hundred
+  nanoseconds is then never a trip through the kernel.
+- **Waitable objects** (events, semaphores, mutexes, threads, waitable timers, completion
+  ports) are checked and taken under one wait lock, so `WaitForMultipleObjects` with `bWaitAll`
+  takes all of them or none. Each waiting thread sleeps on its own condition variable and is
+  listed under the objects it waits on, so setting an event wakes that event's waiters only.
+  Handles count in fours from `0x1000`; `-1` and `-2` are the current process and thread.
+- **APCs and alertable waits:** each thread has an APC queue. `QueueUserAPC`, a waitable timer's
+  completion routine and `ReadFileEx`/`WriteFileEx` completions queue there; an alertable wait
+  (`SleepEx`, `WaitForSingleObjectEx`, `WaitForMultipleObjectsEx`, `SignalObjectAndWait`, and
+  `GetQueuedCompletionStatusEx`) runs them on that thread and returns `WAIT_IO_COMPLETION`.
+- **Timers:** one service thread ("larp timers", at a raised priority) keeps every due time
+  in order and sleeps until the first. Waitable timers (one-shot or periodic, manual or
+  auto-reset, with completion routines; due times absolute or relative, in 100 ns units),
+  timer queues (`CreateTimerQueueTimer`, with deletion that can wait for running callbacks or
+  signal an event once they are done) and the thread pool's timers all use it. Periodic timers are scheduled from their
+  due time, not from when the callback ran, so they do not drift.
+- **The thread pool:** `TrySubmitThreadpoolCallback`, work items, waits, timers and I/O
+  (`CreateThreadpoolWork`/`Wait`/`Timer`/`Io`, `Submit`, `Set`, `WaitFor...Callbacks` with
+  cancel), callback environments, cleanup groups, the `...WhenCallbackReturns` calls,
+  `CallbackMayRunLong`, and the old `QueueUserWorkItem`/`RegisterWaitForSingleObject`. Workers
+  are real Windows threads (a TEB, `DLL_THREAD_ATTACH`) that stay for the process: one is
+  added when work arrives and none is idle, up to one per core, and past that a watchdog on the
+  timer service adds one whenever work has waited with every worker busy (so callbacks that
+  block cannot stall the pool). Pool waits run on
+  "title wait" threads at a raised priority.
+- **Completion ports:** `CreateIoCompletionPort` (new ports, and binding file handles with a
+  key), `PostQueuedCompletionStatus`, `GetQueuedCompletionStatus(Ex)` (many packets at once,
+  alertable), and the thread-pool I/O objects over the same plumbing. A successful overlapped
+  `ReadFile`/`WriteFile` on a bound file posts its packet, except when the OVERLAPPED's event
+  has its low bit set or `FILE_SKIP_COMPLETION_PORT_ON_SUCCESS` is on, as on Windows. Closing a
+  port wakes its waiters with error 735.
 - **Threads:** `CreateThread` (suspended or not; stacks of at least 1 MiB) starts a host thread
   that adopts a Windows-style id (`teb`: multiples of 4 from `0x100`), sets up its TEB, runs the
   program's TLS callbacks with `DLL_THREAD_ATTACH`, runs the start routine, then the
@@ -183,9 +240,16 @@ provides 468 names, 415 functions and 53 of ntdll's `Rtl*`/`Nt*` names for the s
 - **Memory:** `VirtualAlloc`/`VirtualAlloc2` (address requirements too), `VirtualProtect`,
   `VirtualQuery`, write watching, all over `vm`; heaps over `malloc` (private heaps free all
   their blocks when destroyed); `LocalAlloc`/`GlobalAlloc` and ntdll's heap names as aliases.
+- **File mappings:** `CreateFileMapping` (every variant: W, A, `FromApp`, `2`, `Numa`),
+  `OpenFileMapping`, `MapViewOfFile` (and `Ex`, `ExNuma`, `FromApp`, `3`, `Numa2`),
+  `UnmapViewOfFile(Ex/2)` and `FlushViewOfFile`, over `section`: pagefile-backed or file-backed,
+  named within the process, read-only, read-write and copy-on-write views. Offsets must be
+  multiples of 64 KiB (error 1132) and an empty file cannot be mapped (1006), as on Windows;
+  `FILE_MAP_ALL_ACCESS` includes the copy bit and still means read-write.
 - **Files:** `CreateFile` (all dispositions, folders with `FILE_FLAG_BACKUP_SEMANTICS`, delete on
   close), `ReadFile`/`WriteFile` with OVERLAPPED offsets and events (completed at once),
-  sizes, pointers, times, attributes, `GetFileInformationByHandle(Ex)`, folders, `FindFirstFile`
+  sizes, pointers, times, attributes, `ReadFileEx`/`WriteFileEx` (their completion routine
+  runs as an APC), completion ports (above), `GetFileInformationByHandle(Ex)`, folders, `FindFirstFile`
   with Windows' wildcards, moving and copying, the current folder, temp files, disk and volume
   queries, and the console (`WriteConsoleW`, code page 65001). Paths go through the C runtime's
   path mapper, so larp maps the title's paths in one place.
@@ -197,30 +261,55 @@ provides 468 names, 415 functions and 53 of ntdll's `Rtl*`/`Nt*` names for the s
   `OutputDebugString` into larp's log.
 - **Modules:** system and C runtime DLLs are pretend modules, a read-only page each with a valid
   `MZ`/PE header, for programs that check it; `GetProcAddress` on them uses the Rust tables, on
-  the program's own image its real export table (ordinals and forwarders too). `LoadLibrary` of a
-  DLL larp-native does not know fails with error 126.
+  the program's own image and its DLLs their real export tables (ordinals and forwarders too).
+- **DLLs from disk:** a DLL the program imports, or asks for with `LoadLibrary(Ex)`, is mapped
+  from the program's folder, then the folders `SetDllDirectory`/`AddDllDirectory` add, then the
+  current folder (names compared without case, as Windows' file system does). Its own imports
+  bind to the C runtime and `kernel32` first, then to other DLLs, loaded the same way. Its
+  static TLS gets the next index, and `DllMain` runs with `DLL_PROCESS_ATTACH` once everything
+  it imports is attached (with a non-null `reserved` argument for a DLL loaded at start-up, as
+  on Windows), and is told of every thread starting and ending unless it calls
+  `DisableThreadLibraryCalls`. A refusing `DllMain` makes `LoadLibrary` fail with 1114, a missing
+  file with 126, a missing export with 127. Reference counts follow Windows: `FreeLibrary`
+  detaches and unmaps a DLL at its last reference, and lets go of the DLLs it imported.
+  `LOAD_LIBRARY_AS_DATAFILE` and `..._AS_IMAGE_RESOURCE` map a DLL for its resources only (the
+  handle's low bits are 1 or 2), `FreeLibraryAndExitThread` is there, and a recursive loader
+  lock lets a `DllMain` load another DLL.
+- **Resources:** `FindResource(Ex)` (names, numbers, `#123` strings, any type), `LoadResource`,
+  `LockResource`, `SizeofResource`, in the program, its DLLs and data-file DLLs. Languages fall
+  back as Wine does it: a specific language to its primary language, then neutral; a request for
+  no particular language to neutral, then en-US (larp's user language), English, then whichever
+  the resource has first.
+- **Thread priorities on a Mac:** `SetThreadPriority` gives the thread the macOS QoS class that
+  matches: `THREAD_PRIORITY_HIGHEST` and above become user-interactive, normal and above-normal
+  user-initiated, below-normal utility, lowest, idle and `THREAD_MODE_BACKGROUND_BEGIN`
+  background. macOS schedules by QoS, so the title's high-priority threads go to the
+  performance cores and its background work to the efficiency cores. On Linux the same calls set
+  nice values.
 - **Text:** UTF-8 (the program's ANSI and OEM code page is 65001), Windows-1252, Latin-1 and
   ASCII in `MultiByteToWideChar`/`WideCharToMultiByte` (strict flags too), `lstr*`,
   `CompareString*` (ordinal exactly, linguistic approximately), `LCMapString`, en-US locale
   queries, and `FormatMessage` (inserts, allocated buffers, common system messages).
-- **Not in it yet:** sections through `kernel32` (`CreateFileMapping`, `MapViewOfFile`: `section`
-  has the work, the wiring is missing), I/O completion ports, waitable timers, timer queues and
-  thread pools, resources (`FindResource`), APCs, processes and pipes, `DeviceIoControl`, file
-  locks, directory change notifications, loading DLL files from disk. As with the C runtime, a
-  program that imports one is refused at load with the names.
+- **Not in it yet:** truly asynchronous file I/O (an overlapped read completes before the call
+  returns; its packet or APC is delivered as Windows would), processes and pipes,
+  `DeviceIoControl`, file locks, directory change notifications, `WAIT_ABANDONED` for a mutex
+  whose owner exits, system DLLs loaded from disk (they are always the pretend modules), and
+  `GetThreadContext`. As with the C runtime, a program that imports one is refused at load with
+  the names.
 
 ## What is left, in order
 
 1. **Bind the real title's imports to larp's runtime** and start it with `process::load` and
-   `Title::run`. Done for programs that import the C runtime and `kernel32` (see `hello.exe` and
-   `winapi.exe`). What remains is item 2 (the title's console imports are larp's own HLE
+   `Title::run`. Done for programs that import the C runtime and `kernel32`, and for programs
+   that bring their own DLLs (see `hello.exe`, `winapi.exe` and `everything.exe`). What remains is item 2 (the title's console imports are larp's own HLE
    modules), and whatever of the "not in it yet" lists of the C runtime and `kernel32` the title
    imports.
 2. **`larp-hle` and `larp-gpu` off Windows.** Both use the `windows` crate throughout
    (167k lines together), which does not build for macOS. The memory, section, thread and
    exception calls map onto `larp-native` one for one: `xmem` onto `vm` and `section`, the
    vectored handlers onto `exception::add_vectored_handler`. Files, events, waits and threads can
-   use the code `kernel32` now has; timers and audio need macOS implementations.
+   use the code `kernel32` now has, and so can timers (its timer service) and worker threads
+   (its thread pool); audio needs a macOS implementation.
 3. **Graphics: a Metal back end** in place of D3D12 through D3DMetal. `larp-shader` already
    builds for macOS; Apple's Metal Shader Converter can turn its DXIL into Metal IR. The D3D12
    back end (`larp-gpu`, 117k lines) has to be rewritten against Metal. This is the largest
@@ -264,11 +353,17 @@ provides 468 names, 415 functions and 53 of ntdll's `Rtl*`/`Nt*` names for the s
 - **`kernel32`'s threads:** `SuspendThread` on a running thread only counts (POSIX cannot stop
   another thread from outside without signals; it logs a warning), `TerminateThread` fails,
   `GetThreadContext` is not there. A mutex whose owner exits is not reported as abandoned.
-- **`kernel32`'s waits** all share one lock and one condition variable, and every change wakes
-  every waiter to re-check. Correct, and simple enough to trust; if the title waits very often
-  from many threads it is the place to split up.
+- **`kernel32`'s waits** all share one lock (each waiter has its own condition variable, and
+  only an object's own waiters are woken). If the title waits very often from many threads the
+  lock is the place to split up next.
+- **QoS is the thread's own to set on macOS:** a thread can only change its own QoS class, so
+  `SetThreadPriority` on another thread records the priority and that thread applies it when it
+  next enters a wait or sleep; on its own thread it applies at once.
+- **The thread pool's limits** (`SetThreadpoolThreadMaximum`/`Minimum`) are accepted and not
+  enforced; the pool sizes itself by the work waiting.
 - **`kernel32`'s files:** share modes are accepted and not enforced, overlapped I/O completes
-  before the call returns, and named objects are named within the process only.
+  before the call returns (its completion packet, event or APC then follows as on Windows), and
+  named objects are named within the process only.
 - **Generated code:** `RtlAddFunctionTable` and `RtlInstallFunctionTableCallback` accept the
   tables and ignore them, so an exception inside code the program generates cannot be unwound.
 - **Rosetta** must deliver the signal contexts and the `gs` TSD slots as an x86-64 Mac does;
