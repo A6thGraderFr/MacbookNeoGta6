@@ -285,6 +285,39 @@ pub(crate) fn copy_known(src: *const u8, dst: *mut u8, len: usize) -> bool {
     }
 }
 
+/// Whether every 4 KiB page of `[at, at + len)` can be read now: a byte of
+/// each is read with the routine's one instruction, a fault going to the
+/// failure return, and nothing is asked of the system. For memory of the
+/// runtime's that it reads whole before giving it back (`larp_hle` xmem: a
+/// physical page taken away from private memory keeps its bytes), where the
+/// title's own protection calls, which go to the host, could have left a
+/// page unreadable. A guard page is not taken (see above). False where the
+/// routine is not built (not x86_64): the caller then makes the range
+/// readable itself.
+pub fn title_memory_readable(at: usize, len: usize) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        install();
+        let mut byte = 0u8;
+        let end = at.saturating_add(len);
+        let mut page = at;
+        while page < end {
+            // SAFETY: one byte into ours; a fault reading the source goes
+            // to the failure return.
+            if unsafe { larp_read_in_place(&mut byte, page as *const u8, 1) } != 0 {
+                return false;
+            }
+            page = (page | 0xFFF) + 1;
+        }
+        true
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let _ = (at, len);
+        false
+    }
+}
+
 /// Copies `len` bytes of title memory at `src` to `dst` in place; false if
 /// it did not (the source is not known readable, the runtime is changing
 /// the range's mapping, or reads in place are off): the caller then reads

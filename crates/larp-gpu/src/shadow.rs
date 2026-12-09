@@ -1713,6 +1713,20 @@ pub(crate) fn memory_line() {
         stored >> 20,
         translation_bytes >> 20,
     );
+    // The title's physical pages kept in private memory (`larp_hle` xmem,
+    // on a Mac), 64 KiB each.
+    let p = &crate::titleviews::PRIVATE_PAGES;
+    let [shown, parked, parks, blank, moved] =
+        [&p.shown, &p.parked, &p.parks, &p.blank, &p.moved].map(|c| c.load(Ordering::Relaxed));
+    if shown + parked + parks + blank + moved > 0 {
+        tracing::info!(
+            "  title's physical pages in private memory, which the system can compress: {shown} shown ({} MB), \
+             {parked} parked ({} MB); so far {parks} parked, {blank} taken away blank, {moved} moved to their sections \
+             (shown at two addresses)",
+            shown >> 4,
+            parked >> 4,
+        );
+    }
 }
 
 /// For the memory line: host copies alive and their bytes, of them the

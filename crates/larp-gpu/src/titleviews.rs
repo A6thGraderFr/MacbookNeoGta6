@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 struct Views {
     /// By address: bytes, the section's handle, the offset in it.
@@ -119,3 +120,59 @@ pub(crate) fn shown(at: usize, len: usize) -> bool {
     }
     true
 }
+
+/// Title memory the runtime shows from private memory, by 64 KiB block
+/// (`larp_hle` xmem's private pages, on a Mac): view memory as much as a
+/// view is, mapped and unmapped page by page and guarded, not write
+/// watched (`crate::watch`), though the system calls it private.
+static PRIVATE: Mutex<BTreeSet<usize>> = Mutex::new(BTreeSet::new());
+/// Whether the runtime ever showed a page from private memory.
+static ANY_PRIVATE: AtomicBool = AtomicBool::new(false);
+
+/// The runtime shows `[at, at + len)` from private memory (`shown`), or no
+/// longer does. Told before the memory is committed and after it is given
+/// back, so that it is never found committed and unknown here.
+pub fn title_memory_private(at: usize, len: usize, shown: bool) {
+    if shown {
+        ANY_PRIVATE.store(true, Ordering::Release);
+    }
+    let mut p = PRIVATE.lock().unwrap_or_else(|e| e.into_inner());
+    for block in at / ALIAS_BLOCK..at.saturating_add(len).div_ceil(ALIAS_BLOCK) {
+        if shown {
+            p.insert(block);
+        } else {
+            p.remove(&block);
+        }
+    }
+}
+
+/// Whether the runtime shows the page holding `at` from private memory
+/// ([`title_memory_private`]).
+pub fn private_page(at: usize) -> bool {
+    ANY_PRIVATE.load(Ordering::Acquire) && PRIVATE.lock().unwrap_or_else(|e| e.into_inner()).contains(&(at / ALIAS_BLOCK))
+}
+
+/// What the runtime's private pages (`larp_hle` xmem) come to, for the
+/// memory line (`crate::shadow::memory_line`).
+pub struct PrivatePages {
+    /// Pages shown from private memory now.
+    pub shown: AtomicU64,
+    /// Pages parked now: taken away, their bytes kept until they are shown
+    /// again or freed.
+    pub parked: AtomicU64,
+    /// So far: pages whose bytes were parked, and pages taken away with
+    /// nothing written in them (nothing kept).
+    pub parks: AtomicU64,
+    pub blank: AtomicU64,
+    /// So far: pages moved to their sections, to be shown at two addresses
+    /// at once (or because private memory could not be had).
+    pub moved: AtomicU64,
+}
+
+pub static PRIVATE_PAGES: PrivatePages = PrivatePages {
+    shown: AtomicU64::new(0),
+    parked: AtomicU64::new(0),
+    parks: AtomicU64::new(0),
+    blank: AtomicU64::new(0),
+    moved: AtomicU64::new(0),
+};

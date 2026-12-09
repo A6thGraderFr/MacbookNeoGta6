@@ -17,11 +17,12 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_COMMITMENT_LIMIT, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::System::Memory::{
-    CreateFileMappingW, MEM_ADDRESS_REQUIREMENTS, MEM_COMMIT, MEM_EXTENDED_PARAMETER,
-    MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE, MEM_REPLACE_PLACEHOLDER, MEM_RESERVE,
-    MEM_RESERVE_PLACEHOLDER, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile3,
-    MemExtendedParameterAddressRequirements, PAGE_NOACCESS, PAGE_READWRITE, SEC_COMMIT,
-    SEC_RESERVE, UnmapViewOfFile2, VirtualAlloc, VirtualAlloc2, VirtualFree, VirtualQueryEx,
+    CreateFileMappingW, FILE_MAP_WRITE, MEM_ADDRESS_REQUIREMENTS, MEM_COMMIT, MEM_DECOMMIT,
+    MEM_EXTENDED_PARAMETER, MEM_MAPPED, MEM_PRESERVE_PLACEHOLDER, MEM_PRIVATE, MEM_RELEASE,
+    MEM_REPLACE_PLACEHOLDER, MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, MEMORY_BASIC_INFORMATION,
+    MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, MapViewOfFile3, MemExtendedParameterAddressRequirements,
+    PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE, SEC_COMMIT, SEC_RESERVE, UnmapViewOfFile,
+    UnmapViewOfFile2, VirtualAlloc, VirtualAlloc2, VirtualFree, VirtualProtect, VirtualQueryEx,
 };
 use windows_sys::Win32::System::ProcessStatus::{
     K32GetPerformanceInfo, K32GetProcessMemoryInfo, PERFORMANCE_INFORMATION,
@@ -343,6 +344,11 @@ pub extern "system" fn XMemVirtualQuery(
         } else {
             0
         };
+        // A physical page kept in private memory (`private_pages`) reads
+        // as the mapped page it stands for.
+        if info.host.Type == MEM_PRIVATE && info.host.State == MEM_COMMIT && larp_gpu::private_page(address as usize) {
+            info.host.Type = MEM_MAPPED;
+        }
         info.tag_code = 0;
         info.tag = [0; 4];
     }
@@ -485,16 +491,70 @@ pub extern "system" fn XMemIsToolsMemAvailable() -> BOOL {
 // reservations, at more than one address if it likes. Here each allocation
 // is a pagefile-backed section, its pages are 64 KiB slices of it, and a
 // mapping is a view of consecutive slices in place of a host placeholder.
+//
+// On a Mac (`private_pages`) a page lives in private memory instead, while
+// one address at most shows it ([`Held`]). Wine on macOS backs a section
+// with an unlinked file in the wine server's folder, on the disk: its pages
+// are the file's, which the system writes out to the disk under memory
+// pressure and never compresses, and every view mapped or taken away is a
+// round trip to the wine server, which walks its list of all views (0.3 to
+// 0.4 ms each with the world loaded). The title keeps 6.2 GB of pages
+// there and changes 650 to 1,100 mappings a frame while the world streams
+// in. Private memory is compressed by the system like any other, and is
+// committed and given back inside the process. A page's bytes move with
+// copies: kept in its section's twin while no address shows it ([`park`]),
+// copied in where it is shown next. A page shown at two addresses at once
+// (Bink's video planes) moves to its place in its section for good
+// ([`share`]): only a section can be shown twice.
 
 const PAGE: usize = 64 << 10;
+
+/// Whether physical pages live in private memory while one address at
+/// most shows them (see above): under Wine with the Mac defaults, or as
+/// `LARP_PRIVATE_PAGES` says (`0` off, `1` on). Decided at the title's
+/// first allocation of pages and kept for the run.
+fn private_pages() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = match std::env::var("LARP_PRIVATE_PAGES").as_deref().map(str::trim) {
+            Ok("0") => false,
+            Ok("1") => true,
+            _ => crate::platform::on_wine() && crate::platform::mac_defaults(),
+        };
+        tracing::info!(
+            on,
+            "physical pages: kept in private memory, which the system can compress, while one address shows them \
+             (LARP_PRIVATE_PAGES)"
+        );
+        on
+    })
+}
+
+/// Where a physical page's bytes are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Held {
+    /// In its section, at its place: views show it. Every page on the
+    /// section path and the alias pool's, and for good a page that was
+    /// to be shown at two addresses at once (or for which private memory
+    /// could not be had).
+    Section,
+    /// Nowhere: zero bytes. A page never shown, or taken away with nothing
+    /// written in it.
+    Blank,
+    /// Private memory at this address shows it, and no other address does.
+    At(usize),
+    /// Taken away: its bytes are in its section's twin, at its place
+    /// ([`Section::twin`]), until it is shown again or freed.
+    Parked,
+}
 
 /// A section, and which of its pages are committed (a bit each, in order;
 /// `commit`; all of them from the start in a section committed whole): once
 /// committed through any view, a page is committed for all.
 /// Then its bytes, which of its places hold a page, and whether it is the
 /// alias pool's ([`alias_pool_pages`]): a view of such a section is not
-/// committed when it is mapped.
-struct Section(HANDLE, Box<[std::sync::atomic::AtomicU64]>, usize, Mutex<Places>, bool);
+/// committed when it is mapped. Last its twin, once made ([`Section::twin`]).
+struct Section(HANDLE, Box<[std::sync::atomic::AtomicU64]>, usize, Mutex<Places>, bool, std::sync::OnceLock<usize>);
 
 /// The count of pages the title asks for its alias pool, 0 when not known
 /// ([`alias_pool_pages`]).
@@ -624,6 +684,34 @@ impl Drop for Section {
     fn drop(&mut self) {
         // SAFETY: our handle; views keep the section alive on their own.
         unsafe { CloseHandle(self.0) };
+        if let Some(&twin) = self.5.get()
+            && twin != 0
+        {
+            // SAFETY: our reservation; no page is parked in it any longer
+            // (a parked page holds its section).
+            unsafe { VirtualFree(twin as *mut c_void, 0, MEM_RELEASE) };
+        }
+    }
+}
+
+impl Section {
+    /// Where the bytes of pages taken away from private memory are kept
+    /// ([`park`]): a private reservation the size of the section, made at
+    /// the first parking, a page at each place, committed while that
+    /// place's page is parked. 0 if it could not be reserved.
+    fn twin(&self) -> usize {
+        *self.5.get_or_init(|| {
+            // SAFETY: address space only.
+            let at = unsafe { VirtualAlloc(std::ptr::null(), self.2, MEM_RESERVE, PAGE_NOACCESS) } as usize;
+            if at == 0 {
+                tracing::warn!(
+                    bytes = self.2,
+                    error = %std::io::Error::last_os_error(),
+                    "physical pages: no room to keep pages taken away; they move to their section"
+                );
+            }
+            at
+        })
     }
 }
 
@@ -635,11 +723,12 @@ struct Slice {
     index: usize,
 }
 
-/// A page the title holds: its section, and its place in it once it has
-/// one ([`Physical::slice`]).
+/// A page the title holds: its section, its place in it once it has one
+/// ([`Physical::slice`]), and where its bytes are.
 struct Page {
     section: Arc<Section>,
     place: Option<usize>,
+    held: Held,
 }
 
 #[derive(Default)]
@@ -651,6 +740,10 @@ struct Physical {
     reservations: BTreeMap<usize, usize>,
     /// Mapped views by address: their length and what they show.
     views: BTreeMap<usize, (usize, Slice)>,
+    /// Pages shown from private memory ([`Held::At`]), by address: the
+    /// page's number and its slice, which is what the GPU side knows its
+    /// bytes by (and where they go if it is ever shown twice).
+    private: BTreeMap<usize, (usize, Slice)>,
     /// The placeholders known to cover exactly a range (`map` needs no
     /// split there).
     placeholders: Placeholders,
@@ -824,13 +917,15 @@ pub extern "system" fn XMemAllocatePhysicalPages(
     );
     // Every page of a section committed whole is committed.
     let committed = (0..n.div_ceil(64)).map(|_| std::sync::atomic::AtomicU64::new(if whole { u64::MAX } else { 0 })).collect();
-    let section = Arc::new(Section(handle, committed, size, Mutex::default(), pool));
+    let section = Arc::new(Section(handle, committed, size, Mutex::default(), pool, std::sync::OnceLock::new()));
+    // The alias pool's pages are views that stay uncommitted: never private.
+    let held = if pool || !private_pages() { Held::Section } else { Held::Blank };
     let mut physical = physical();
     let first = physical.next_page;
     physical.next_page += n * FRAMES;
     for index in 0..n {
         let number = first + index * FRAMES;
-        physical.pages.insert(number, Page { section: section.clone(), place: None });
+        physical.pages.insert(number, Page { section: section.clone(), place: None, held });
         // SAFETY: the title passes room for `n` page numbers.
         unsafe { pages.add(index).write(number) };
     }
@@ -842,7 +937,9 @@ pub extern "system" fn XMemAllocatePhysicalPages(
 /// them with `<< 4` (128 GiB of pages at most).
 const FRAMES: usize = PAGE >> 12;
 
-/// Pages still mapped stay readable through their views until unmapped.
+/// Pages still mapped stay readable through their views until unmapped
+/// (a page shown from private memory too: its bytes go with the memory).
+/// A parked page's bytes go at once.
 pub extern "system" fn XMemFreePhysicalPages(n: usize, pages: *const usize) -> BOOL {
     if pages.is_null() {
         return 0;
@@ -850,7 +947,12 @@ pub extern "system" fn XMemFreePhysicalPages(n: usize, pages: *const usize) -> B
     let mut physical = physical();
     for i in 0..n {
         // SAFETY: the title passes `n` page numbers.
-        physical.pages.remove(&unsafe { *pages.add(i) });
+        let Some(page) = physical.pages.remove(&unsafe { *pages.add(i) }) else {
+            continue;
+        };
+        if let (Held::Parked, Some(place)) = (page.held, page.place) {
+            discard(&page.section, place);
+        }
     }
     1
 }
@@ -915,21 +1017,51 @@ pub extern "system" fn XMemMapPhysicalPages(
     }
     let mut i = 0;
     while i < n {
-        let Some(first) = physical.placed(pages[i]) else {
+        if physical.placed(pages[i]).is_none() {
             tracing::warn!(page = pages[i], "XMemMapPhysicalPages: unknown page");
             return std::ptr::null_mut();
+        }
+        // Pages that live in private memory while one address shows them
+        // (`private_pages`): a run of them at consecutive addresses, in
+        // memory committed in one go.
+        let run = private_run(&physical, &pages[i..]);
+        if run > 0 {
+            if show_private(&mut physical, base + i * PAGE, &pages[i..i + run]) {
+                i += run;
+                continue;
+            }
+            // No private memory for them: they move to their section, and
+            // views show them (below).
+            for &page in &pages[i..i + run] {
+                if !to_section(&mut physical, page, None) {
+                    return std::ptr::null_mut();
+                }
+            }
+        }
+        // A page private memory shows at another address: shown at two
+        // addresses from now on, from its section.
+        if let Some(Held::At(other)) = physical.pages.get(&pages[i]).map(|p| p.held)
+            && !share(&mut physical, pages[i], other, (from, to))
+        {
+            return std::ptr::null_mut();
+        }
+        let Some(first) = physical.placed(pages[i]) else {
+            return std::ptr::null_mut();
         };
-        // One view per run of consecutive slices of one section.
+        // One view per run of consecutive slices of one section, of pages
+        // held there (the others go to private memory, or move first).
+        let on_section = |page: &usize| physical.pages.get(page).is_some_and(|p| p.held == Held::Section);
         let run = 1 + pages[i + 1..]
             .iter()
             .zip(1..)
             .take_while(|&(page, k)| {
-                physical.placed(*page).is_some_and(|s| {
-                    Arc::ptr_eq(&s.section, &first.section) && s.index == first.index + k
-                })
+                on_section(page)
+                    && physical.placed(*page).is_some_and(|s| {
+                        Arc::ptr_eq(&s.section, &first.section) && s.index == first.index + k
+                    })
             })
             .count();
-        if let Some(next) = pages.get(i + run).and_then(|page| physical.placed(*page)) {
+        if let Some(next) = pages.get(i + run).filter(|page| on_section(page)).and_then(|page| physical.placed(*page)) {
             let why = if Arc::ptr_eq(&next.section, &first.section) {
                 larp_gpu::ViewShort::Place
             } else {
@@ -1001,6 +1133,14 @@ fn mapped_pages(from: usize, to: usize, out: &mut Vec<(usize, [usize; 2])>) -> b
             at += PAGE;
         }
     }
+    // Pages shown from private memory, named by their places as views'.
+    let shown = out.len();
+    for (&at, (_, slice)) in physical.private.range(from.next_multiple_of(PAGE)..to) {
+        out.push((at, [Arc::as_ptr(&slice.section) as usize, slice.index]));
+    }
+    if out.len() > shown {
+        out.sort_unstable_by_key(|page| page.0);
+    }
     true
 }
 
@@ -1009,6 +1149,10 @@ fn mapped_pages(from: usize, to: usize, out: &mut Vec<(usize, [usize; 2])>) -> b
 fn shown_already(physical: &Physical, base: usize, pages: &[usize]) -> bool {
     pages.iter().enumerate().all(|(k, page)| {
         let at = base + k * PAGE;
+        // Private memory there shows a page (`Held::At`): this one, or not.
+        if let Some((shown, _)) = physical.private.get(&at) {
+            return shown == page && physical.pages.get(page).is_some_and(|p| p.held == Held::At(at));
+        }
         let Some(want) = physical.placed(*page) else {
             return false;
         };
@@ -1480,6 +1624,383 @@ fn unmap(physical: &mut Physical, base: usize, len: usize) {
             map(physical, end, at + size - end, Slice { index, ..slice }, (end, end));
         }
     }
+    unmap_private(physical, base, end);
+}
+
+/// How many of `pages`, from the first on, go to private memory together
+/// at consecutive addresses: pages held nowhere or parked, each once (a
+/// page twice in one call is shown at two addresses: [`share`]). None on
+/// the section path, where every page is held in its section.
+fn private_run(physical: &Physical, pages: &[usize]) -> usize {
+    // Most calls map a page or a few: those are looked for among the pages
+    // before them, with no set made.
+    const FEW: usize = 16;
+    let mut seen = std::collections::HashSet::new();
+    pages
+        .iter()
+        .enumerate()
+        .take_while(|&(k, &number)| {
+            physical
+                .pages
+                .get(&number)
+                .is_some_and(|p| matches!(p.held, Held::Blank | Held::Parked) && p.place.is_some())
+                && if pages.len() <= FEW { !pages[..k].contains(&number) } else { seen.insert(number) }
+        })
+        .count()
+}
+
+/// Shows `pages` from private memory at `at` on, one after another: their
+/// bytes (zero, or parked) in memory committed in place of the placeholders
+/// there. False if no private memory could be had there: nothing changed.
+fn show_private(physical: &mut Physical, at: usize, pages: &[usize]) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    let len = pages.len() * PAGE;
+    // View memory to the GPU side before it can find it committed.
+    larp_gpu::title_memory_private(at, len, true);
+    if !commit_private(physical, at, len) {
+        larp_gpu::title_memory_private(at, len, false);
+        tracing::warn!(
+            address = format_args!("{at:#x}"),
+            len,
+            error = %std::io::Error::last_os_error(),
+            "physical pages: no private memory to show them in; they move to their section"
+        );
+        return false;
+    }
+    for (k, &number) in pages.iter().enumerate() {
+        let address = at + k * PAGE;
+        let Some(page) = physical.pages.get_mut(&number) else {
+            continue;
+        };
+        let Some(place) = page.place else {
+            continue;
+        };
+        if page.held == Held::Parked {
+            unpark(&page.section, place, address);
+        }
+        page.held = Held::At(address);
+        let slice = Slice { section: page.section.clone(), index: place };
+        physical.private.insert(address, (number, slice));
+    }
+    larp_gpu::PRIVATE_PAGES.shown.fetch_add(pages.len() as u64, Relaxed);
+    // New contents, read-write.
+    larp_gpu::title_memory_remapped(at, len);
+    // What the GPU side reads in place, by the bytes it shows (as for a
+    // view), a page at a time: each page is taken away on its own, and
+    // what the GPU side forgets then is every view told of that touches it.
+    for k in 0..pages.len() {
+        let address = at + k * PAGE;
+        if let Some((_, slice)) = physical.private.get(&address) {
+            larp_gpu::title_memory_view(address, PAGE, slice.section.0 as usize, (slice.index * PAGE) as u64);
+        }
+    }
+    true
+}
+
+/// Commits private memory over `[at, at + len)` in place of the
+/// placeholders there, made one first as [`map`] does for a view; page by
+/// page where they will not join, and always off Wine, where a private
+/// allocation can only be given back whole. All or nothing.
+fn commit_private(physical: &mut Physical, at: usize, len: usize) -> bool {
+    // SAFETY: replaces a placeholder that is exactly the range, and
+    // changes nothing where there is none.
+    let replace = |at: usize, len: usize| {
+        larp_gpu::mapping_call(false, || unsafe {
+            VirtualAlloc2(
+                GetCurrentProcess(),
+                at as *const c_void,
+                len,
+                MEM_RESERVE | MEM_COMMIT | MEM_REPLACE_PLACEHOLDER,
+                PAGE_READWRITE,
+                std::ptr::null_mut(),
+                0,
+            )
+        }) as usize
+            == at
+    };
+    let whole = |physical: &mut Physical, at: usize, len: usize| {
+        if physical.placeholders.exact(at, len) {
+            larp_gpu::mapping_note(4, 1);
+            if replace(at, len) {
+                physical.placeholders.forget(at, len);
+                return true;
+            }
+            larp_gpu::mapping_note(5, 1);
+            physical.placeholders.forget(at, len);
+        }
+        // SAFETY: splits the placeholder around the range (failing
+        // harmlessly when the range is the whole placeholder or lies over
+        // several); acts only on placeholders.
+        let split = larp_gpu::mapping_call_of(
+            larp_gpu::MappingCall::Split,
+            || unsafe { VirtualFree(at as *mut c_void, len, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER) != 0 },
+            |&split| split,
+        );
+        if split {
+            physical.placeholders.split(at, len);
+        }
+        if replace(at, len) || (len > PAGE && join(physical, at, len) && replace(at, len)) {
+            physical.placeholders.forget(at, len);
+            return true;
+        }
+        false
+    };
+    if crate::platform::on_wine() && whole(physical, at, len) {
+        return true;
+    }
+    let mut done = 0;
+    while done < len {
+        if !whole(physical, at + done, PAGE) {
+            if done > 0 {
+                release_private(physical, at, done);
+            }
+            return false;
+        }
+        done += PAGE;
+    }
+    true
+}
+
+/// Gives `[at, at + len)`, private memory of ours, back to placeholders;
+/// page by page where one call cannot (the range lies over several
+/// allocations).
+fn release_private(physical: &mut Physical, at: usize, len: usize) {
+    // SAFETY: private memory of ours; it becomes a placeholder again.
+    let release = |at: usize, len: usize| {
+        larp_gpu::mapping_call(true, || unsafe {
+            VirtualFree(at as *mut c_void, len, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER) != 0
+        })
+    };
+    if release(at, len) {
+        physical.placeholders.one(at, len);
+        return;
+    }
+    for k in 0..len / PAGE {
+        let page = at + k * PAGE;
+        if release(page, PAGE) {
+            physical.placeholders.one(page, PAGE);
+        } else {
+            physical.placeholders.forget(page, PAGE);
+            tracing::warn!(
+                address = format_args!("{page:#x}"),
+                error = %std::io::Error::last_os_error(),
+                "physical pages: private memory could not be given back"
+            );
+        }
+    }
+}
+
+/// Takes away the private memory that shows pages in `[from, to)`, each
+/// page's bytes kept first ([`park`]) unless the title freed it.
+fn unmap_private(physical: &mut Physical, from: usize, to: usize) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if physical.private.is_empty() {
+        return;
+    }
+    let hit: Vec<(usize, usize)> = physical.private.range(from..to).map(|(&at, &(number, _))| (at, number)).collect();
+    let mut k = 0;
+    while k < hit.len() {
+        // A run of pages at consecutive addresses, given back in one call.
+        let run = 1 + hit[k + 1..].iter().zip(1..).take_while(|&(&(at, _), j)| at == hit[k].0 + j * PAGE).count();
+        let (at, len) = (hit[k].0, run * PAGE);
+        // What it showed is gone (and its guards with it).
+        larp_gpu::title_memory_remapped(at, len);
+        for &(address, number) in &hit[k..k + run] {
+            let Some((_, slice)) = physical.private.remove(&address) else {
+                continue;
+            };
+            larp_gpu::PRIVATE_PAGES.shown.fetch_sub(1, Relaxed);
+            // A page the title freed: its bytes go with the memory.
+            if physical.pages.get(&number).is_none_or(|p| p.held != Held::At(address)) {
+                continue;
+            }
+            match park(&slice.section, slice.index, address) {
+                Some(held) => {
+                    if let Some(page) = physical.pages.get_mut(&number) {
+                        page.held = held;
+                    }
+                }
+                // Nowhere to keep them: into its section.
+                None => {
+                    if !to_section(physical, number, Some(address)) {
+                        tracing::warn!(page = number, "physical pages: the bytes of a page taken away are lost");
+                        if let Some(page) = physical.pages.get_mut(&number) {
+                            page.held = Held::Blank;
+                        }
+                    }
+                }
+            }
+        }
+        release_private(physical, at, len);
+        larp_gpu::title_memory_private(at, len, false);
+        k += run;
+    }
+}
+
+/// Whether all of `bytes` are zero.
+fn is_zero(bytes: &[u8]) -> bool {
+    bytes.chunks_exact(16).all(|c| u128::from_ne_bytes(c.try_into().unwrap_or_default()) == 0)
+        && bytes.chunks_exact(16).remainder().iter().all(|&b| b == 0)
+}
+
+/// Keeps the bytes of the page that private memory at `at` shows (at
+/// `place` in `section`) before the memory goes: in the section's twin, or
+/// nowhere if they are all zero. What holds them then; `None` if there is
+/// no twin to keep them in.
+fn park(section: &Section, place: usize, at: usize) -> Option<Held> {
+    use std::sync::atomic::Ordering::Relaxed;
+    // Committed read-write by us, read-only at most by the guards; but the
+    // title's own protection calls go to the host, and one could have left
+    // a page of it unreadable (as with a view). It is given back next.
+    if !larp_gpu::title_memory_readable(at, PAGE) {
+        let mut old = 0;
+        // SAFETY: committed private memory of ours; only its protection
+        // changes.
+        if unsafe { VirtualProtect(at as *const c_void, PAGE, PAGE_READONLY, &mut old) } == 0 {
+            tracing::warn!(
+                address = format_args!("{at:#x}"),
+                error = %std::io::Error::last_os_error(),
+                "physical pages: a page taken away could not be read; its bytes are lost"
+            );
+            return Some(Held::Blank);
+        }
+    }
+    // SAFETY: committed private memory of ours, readable (above).
+    let bytes = unsafe { std::slice::from_raw_parts(at as *const u8, PAGE) };
+    if is_zero(bytes) {
+        larp_gpu::PRIVATE_PAGES.blank.fetch_add(1, Relaxed);
+        return Some(Held::Blank);
+    }
+    let twin = section.twin();
+    if twin == 0 {
+        return None;
+    }
+    let slot = twin + place * PAGE;
+    // SAFETY: a page of the twin, our reservation.
+    if unsafe { VirtualAlloc(slot as *const c_void, PAGE, MEM_COMMIT, PAGE_READWRITE) }.is_null() {
+        return None;
+    }
+    // SAFETY: a page each, apart.
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), slot as *mut u8, PAGE) };
+    larp_gpu::PRIVATE_PAGES.parks.fetch_add(1, Relaxed);
+    larp_gpu::PRIVATE_PAGES.parked.fetch_add(1, Relaxed);
+    Some(Held::Parked)
+}
+
+/// Copies the bytes of the page parked at `place` of `section` to `at`
+/// (private memory just committed for it), and gives its place in the twin
+/// back.
+fn unpark(section: &Section, place: usize, at: usize) {
+    let slot = section.twin() + place * PAGE;
+    // SAFETY: a page parked in the twin (committed), and a committed page
+    // of ours.
+    unsafe { std::ptr::copy_nonoverlapping(slot as *const u8, at as *mut u8, PAGE) };
+    discard(section, place);
+}
+
+/// Gives back the twin's page that holds the parked page at `place` of
+/// `section`: its bytes are no longer wanted there.
+fn discard(section: &Section, place: usize) {
+    let twin = section.twin();
+    if twin != 0 {
+        // SAFETY: a page of the twin, our reservation.
+        unsafe { VirtualFree((twin + place * PAGE) as *mut c_void, PAGE, MEM_DECOMMIT) };
+    }
+    larp_gpu::PRIVATE_PAGES.parked.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Moves page `number`'s bytes to its place in its section, so that views
+/// show it from now on: from private memory at `from` if given, else from
+/// where they are kept (parked; or nowhere, and the place is zero already:
+/// nothing but views of this page ever wrote it). Whether they are there.
+fn to_section(physical: &mut Physical, number: usize, from: Option<usize>) -> bool {
+    let Some(page) = physical.pages.get_mut(&number) else {
+        return false;
+    };
+    let Some(place) = page.place else {
+        return false;
+    };
+    let source = match (page.held, from) {
+        (Held::Section, _) => return true,
+        (_, Some(at)) | (Held::At(at), None) => Some(at),
+        (Held::Parked, None) => match page.section.twin() {
+            0 => return false,
+            twin => Some(twin + place * PAGE),
+        },
+        (Held::Blank, None) => None,
+    };
+    if let Some(source) = source {
+        let offset = (place * PAGE) as u64;
+        // A view of the place of its own, for the copy.
+        // SAFETY: a view of our section, of a page inside it.
+        let view = unsafe { MapViewOfFile(page.section.0, FILE_MAP_WRITE, (offset >> 32) as u32, offset as u32, PAGE) };
+        if view.Value.is_null() {
+            tracing::warn!(
+                page = number,
+                error = %std::io::Error::last_os_error(),
+                "physical pages: no view of a page's place in its section"
+            );
+            return false;
+        }
+        let slice = Slice { section: page.section.clone(), index: place };
+        let committed = commit(view.Value as usize, PAGE, &slice);
+        if committed {
+            // SAFETY: a readable page of ours, and the view's page.
+            unsafe { std::ptr::copy_nonoverlapping(source as *const u8, view.Value.cast::<u8>(), PAGE) };
+        }
+        // SAFETY: the view just mapped.
+        unsafe { UnmapViewOfFile(view) };
+        if !committed {
+            return false;
+        }
+    }
+    if page.held == Held::Parked {
+        discard(&page.section, place);
+    }
+    page.held = Held::Section;
+    larp_gpu::PRIVATE_PAGES.moved.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    true
+}
+
+/// Page `number`, which private memory at `at` shows, is to be shown at
+/// another address as well: its bytes go to its place in its section, and
+/// `at` shows them through a view from now on, as the other address will.
+/// `span` is the change of mapping under way, whose bytes need no other
+/// hold (pages lie wholly inside it or outside). The view is not joined
+/// to its neighbours: that would take them away for a moment, and only
+/// this page is held.
+fn share(physical: &mut Physical, number: usize, at: usize, span: (usize, usize)) -> bool {
+    let _changing = (at < span.0 || at + PAGE > span.1).then(|| larp_gpu::title_memory_remapping(at, PAGE));
+    // The same bytes through a view from now on, read-write: the guards
+    // there are given up (and none is set while the change holds them).
+    larp_gpu::title_memory_view_again(at, PAGE);
+    // The title's writers fault and wait until the view is there
+    // (`larp_gpu::title_memory_remapping`'s handler): a write let through
+    // after the copy would be lost.
+    let mut old = 0;
+    // SAFETY: committed private memory of ours; only its protection changes.
+    let stopped = unsafe { VirtualProtect(at as *const c_void, PAGE, PAGE_READONLY, &mut old) } != 0;
+    if !stopped || !to_section(physical, number, Some(at)) {
+        tracing::warn!(
+            page = number,
+            address = format_args!("{at:#x}"),
+            error = %std::io::Error::last_os_error(),
+            "physical pages: a page could not move to its section to be shown twice"
+        );
+        if stopped {
+            // SAFETY: as above.
+            unsafe { VirtualProtect(at as *const c_void, PAGE, PAGE_READWRITE, &mut old) };
+        }
+        return false;
+    }
+    physical.private.remove(&at);
+    larp_gpu::PRIVATE_PAGES.shown.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    release_private(physical, at, PAGE);
+    larp_gpu::title_memory_private(at, PAGE, false);
+    let Some(slice) = physical.placed(number) else {
+        return false;
+    };
+    map(physical, at, PAGE, slice, (at, at))
 }
 
 /// The oldest layout we know; newer titles pass other flag values (Minecraft
@@ -1588,5 +2109,28 @@ pub(crate) fn module() -> HleModule {
             hle_export!(XMemGetWorkingSetStatistics),
             hle_export!(XMemTransferMemory),
         ],
+    }
+}
+
+#[cfg(test)]
+mod private_tests {
+    use super::is_zero;
+
+    #[test]
+    fn zero_pages_are_told_from_written_ones() {
+        let mut page = vec![0u8; super::PAGE];
+        assert!(is_zero(&page));
+        for at in [0, 15, 16, super::PAGE / 2, super::PAGE - 1] {
+            page[at] = 1;
+            assert!(!is_zero(&page), "a byte at {at}");
+            page[at] = 0;
+        }
+        // A length that is not a multiple of 16: the bytes past the last
+        // whole chunk count too.
+        let mut odd = vec![0u8; 37];
+        assert!(is_zero(&odd));
+        odd[36] = 7;
+        assert!(!is_zero(&odd));
+        assert!(is_zero(&[]));
     }
 }

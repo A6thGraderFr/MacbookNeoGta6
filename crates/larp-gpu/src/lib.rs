@@ -133,7 +133,8 @@ mod writers;
 
 pub use host::{alt_enter, ask_borderless, borderless_status, on_every_report, on_failure, on_frame_thread, on_report};
 pub use hostmem::title_wc_heap;
-pub use titleviews::title_memory_view;
+pub use safecopy::title_memory_readable;
+pub use titleviews::{PRIVATE_PAGES, PrivatePages, private_page, title_memory_private, title_memory_view};
 /// For the runtime's changes of mapping (`larp-hle` xmem): `f`, a call
 /// that maps (`unmap` false) or takes away (true) a view of title memory,
 /// timed with our own memory-map calls in diagnostics builds.

@@ -902,9 +902,12 @@ fn is_view(start: usize, end: usize) -> bool {
         if info.Type == MEM_MAPPED {
             return true;
         }
-        // Committed memory that is no view (the title's heaps, ours).
+        // Committed memory that is no view (the title's heaps, ours), but
+        // for the pages the runtime shows from private memory (`larp_hle`
+        // xmem on a Mac): they come and go with the title's mappings as
+        // views do, and cannot be write-watched either.
         if info.State == MEM_COMMIT {
-            return false;
+            return crate::titleviews::private_page(at);
         }
         // A hole (a placeholder, or free): on to what follows it.
         let next = (info.BaseAddress as usize).saturating_add(info.RegionSize);
@@ -918,7 +921,58 @@ fn is_view(start: usize, end: usize) -> bool {
 /// Makes blocks `[from, to)` read-only and notes them guarded and clean;
 /// block by block if they span views, leaving out any that fail, and
 /// noting those not committed (unmapped) absent.
+///
+/// Blocks whose mapping a change under way holds ([`title_memory_remapping`])
+/// are left out: the runtime may be moving their bytes (`larp_hle` xmem
+/// moves a private page into its section to show it at a second address:
+/// it gives up the guards there, makes the page read-only and copies it). A
+/// guard set behind that would have [`install`]'s handler open the page to
+/// a title write landing after the copy, and the write would be lost. Such
+/// blocks are neither clean nor guarded: they count as written until a
+/// guarding after the change takes them.
 fn protect(g: &mut Guards, from: usize, to: usize) {
+    if CHANGES_NOW.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+        let held = held_blocks(from, to);
+        if !held.is_empty() {
+            let mut at = from;
+            for (a, b) in held {
+                if at < a {
+                    protect_free(g, at, a);
+                }
+                at = at.max(b);
+            }
+            if at < to {
+                protect_free(g, at, to);
+            }
+            return;
+        }
+    }
+    protect_free(g, from, to);
+}
+
+/// The blocks of `[from, to)` that changes of mapping under way hold, as
+/// sorted runs that do not overlap.
+fn held_blocks(from: usize, to: usize) -> Vec<(usize, usize)> {
+    let (start, end) = (from * BLOCK, to * BLOCK);
+    let mut held: Vec<(usize, usize)> = spans()
+        .changes
+        .iter()
+        .filter(|c| c.3 && meet(c.1, c.2, start, end))
+        .map(|c| ((c.1 / BLOCK).max(from), c.2.div_ceil(BLOCK).min(to)))
+        .collect();
+    held.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(held.len());
+    for (a, b) in held {
+        match merged.last_mut() {
+            Some(last) if a <= last.1 => last.1 = last.1.max(b),
+            _ => merged.push((a, b)),
+        }
+    }
+    merged
+}
+
+/// [`protect`] for blocks no change of mapping holds.
+fn protect_free(g: &mut Guards, from: usize, to: usize) {
     let _zone = larp_tracy::zone!("guards: protect blocks");
     use windows_sys::Win32::System::Memory::{PAGE_READONLY, VirtualProtect};
     let set = |from: usize, to: usize| {
@@ -1384,11 +1438,16 @@ impl Spans {
 /// change), given up when dropped.
 struct Span(u64, bool);
 
+/// Changes of mapping in [`SPANS`] now, waiting or under way: while there
+/// are none, [`protect`] does not look at them.
+static CHANGES_NOW: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 impl Drop for Span {
     fn drop(&mut self) {
         let mut s = spans();
         if self.1 {
             s.changes.retain(|c| c.0 != self.0);
+            CHANGES_NOW.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         } else if let Some(i) = s.reads.iter().position(|r| r.0 == self.0) {
             s.reads.swap_remove(i);
         }
@@ -1568,6 +1627,7 @@ pub fn title_memory_remapping(at: usize, len: usize) -> Remapping {
         let mut s = spans();
         s.next += 1;
         let id = s.next;
+        CHANGES_NOW.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         s.changes.push((id, at, end, false));
         while s.reads.iter().any(|r| meet(r.1, r.2, at, end))
             || s.changes.iter().any(|c| c.3 && meet(c.1, c.2, at, end))

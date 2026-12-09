@@ -481,7 +481,7 @@ fn system_memory() -> (u64, u64) {
 
 /// Asks which of the pages in `asked` (address, answer) are in physical
 /// memory and adds the bytes each stands for (kind, bytes) to its kind.
-fn in_memory(asked: &mut Vec<[usize; 2]>, stands: &mut Vec<(usize, u64)>, present: &mut [u64; 10]) {
+fn in_memory(asked: &mut Vec<[usize; 2]>, stands: &mut Vec<(usize, u64)>, present: &mut [u64]) {
     use windows_sys::Win32::System::ProcessStatus::K32QueryWorkingSetEx;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     // SAFETY: our own process; `asked` holds that many entries of two
@@ -520,7 +520,7 @@ fn log_memory_map() {
         MEM_COMMIT, MEM_FREE, MEM_IMAGE, MEM_MAPPED, MEMORY_BASIC_INFORMATION, PAGE_WRITECOMBINE,
         VirtualQuery,
     };
-    const KINDS: [&str; 10] = [
+    const KINDS: [&str; 11] = [
         "the title's heaps (private, console addresses)",
         "views of the title's pages (mapped, console addresses)",
         "the title's page pool (mapped, 1 GB and more)",
@@ -531,6 +531,7 @@ fn log_memory_map() {
         "other private allocations under 1 MB",
         "files and other mappings at host addresses",
         "programs and libraries",
+        "the title's pages kept in private memory (console addresses)",
     ];
     /// Console addresses lie below this.
     const HOST: usize = 1 << 40;
@@ -574,6 +575,8 @@ fn log_memory_map() {
         let console = r.0 < HOST;
         if r.4 == MEM_IMAGE {
             9
+        } else if console && crate::titleviews::private_page(r.1) {
+            10
         } else if r.4 == MEM_MAPPED {
             match (console, size >= 1 << 30) {
                 (false, _) => 8,
@@ -594,8 +597,8 @@ fn log_memory_map() {
             7
         }
     };
-    let mut committed = [0u64; 10];
-    let mut present = [0u64; 10];
+    let mut committed = [0u64; KINDS.len()];
+    let mut present = [0u64; KINDS.len()];
     let mut asked: Vec<[usize; 2]> = Vec::with_capacity(4096);
     let mut stands: Vec<(usize, u64)> = Vec::with_capacity(4096);
     for r in regions.iter().filter(|r| r.3) {
