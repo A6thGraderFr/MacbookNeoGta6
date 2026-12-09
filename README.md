@@ -10,7 +10,7 @@
 ![Apple silicon](https://img.shields.io/badge/Apple%20silicon-Rosetta%202-555?logo=apple)
 ![Rust](https://img.shields.io/badge/Rust-larp--native-orange?logo=rust)
 ![Windows functions rebuilt](https://img.shields.io/badge/Windows%20functions%20rebuilt-1%2C397-2ea44f)
-![Tests](https://img.shields.io/badge/tests-95%20Linux%20%C2%B7%2096%20Mac-2ea44f)
+![Tests](https://img.shields.io/badge/tests-96%20Linux%20%C2%B7%2097%20Mac-2ea44f)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
 
 Mac port by **[A6thGraderFr](https://github.com/A6thGraderFr)**
@@ -153,8 +153,8 @@ that bring **DLLs of their own**.
 | | |
 |---|---|
 | 🧮 **Windows functions rebuilt** | **1,397**: 561 from `kernel32`/`kernelbase`/`ntdll`, 836 from the C runtime |
-| 📝 **Rust written** | about 25,500 lines in `crates/larp-native` |
-| 🧪 **Tests** | **95 on Linux, 96 on the Mac** (the extra one reads back what macOS really did with a thread's priority); all 95 pass on Linux |
+| 📝 **Rust written** | about 25,900 lines in `crates/larp-native` |
+| 🧪 **Tests** | **96 on Linux, 97 on the Mac** (the extra one reads back what macOS really did with a thread's priority); all 96 pass on Linux. On the Mac, this round's first run passed 90 of 91 library tests, every new part included; the one failure was the test's own expectation (fixed), and the full run of the latest commit waits for a GitHub Mac runner |
 | ▶️ **Windows programs that run with no Wine** | 3 programs and 3 DLLs: `hello.exe`, `winapi.exe`, `everything.exe` with `plugin.dll`, `extra.dll`, `refuse.dll` |
 | 🍏 **Checked on an Apple silicon Mac** | Yes, on GitHub's Mac runners under Rosetta, every push to `main` |
 | 🎮 **The game** | ❌ Not yet: larp itself still needs Windows, and there is no Metal renderer yet |
@@ -188,8 +188,8 @@ code calls it exactly as it would call the real one on Windows.
 | 2. The C runtime | The game's `printf`, `malloc`, `qsort`, strings, files, time and maths | +24 |
 | 3. A whole program | `hello.exe` runs from start to exit, with no Wine and no Windows | +3 |
 | 4. kernel32 | Programs that call Windows itself: threads, locks, events, waits, TLS, memory, heaps, files, clocks, modules | +18 |
-| 5. **The rest of the Windows API (new)** | Waitable timers, timer queues, the thread pool, completion ports, overlapped and APC file I/O, file mappings, resources, **real DLL loading**, `_beginthreadex`, and Mac tuning | +8 |
-| **Total** | **1,397 Windows functions, about 25,500 lines of Rust** | **95** (96 on a Mac) |
+| 5. **The rest of the Windows API (new)** | Waitable timers, timer queues, the thread pool, completion ports, overlapped and APC file I/O, file mappings, resources, **real DLL loading**, `_beginthreadex`, abandoned mutexes, and Mac tuning | +9 |
+| **Total** | **1,397 Windows functions, about 25,900 lines of Rust** | **96** (97 on a Mac) |
 
 ### ✅ What works now
 
@@ -239,6 +239,8 @@ Everything below is written, has tests, and runs on Linux and on an Apple silico
   `WaitOnAddress`, interlocked lists.
 - Events, semaphores, mutexes, named objects, `WaitForSingleObject`/`MultipleObjects`, and
   `SignalObjectAndWait`.
+- **Abandoned mutexes (new):** when a thread ends still holding a mutex, the next thread to
+  take it gets `WAIT_ABANDONED_0`, as on Windows, instead of waiting forever.
 - **Targeted wake-ups (new):** a signal wakes only the threads waiting on that object.
 - **Alertable waits and APCs (new):** `QueueUserAPC`, `SleepEx`, and the `...Ex` waits return
   `WAIT_IO_COMPLETION` after running the calls queued for the thread.
@@ -294,7 +296,7 @@ Honest list, roughly in the order it matters for the game:
 | 🧩 **Other system DLLs** | `user32`, `gdi32`, `advapi32`, `ole32`/COM, `dxgi`, `d3d12`, `xaudio2`, `ws2_32`, `bcrypt` and the rest are not there. A program that imports any of them is refused before it starts, with the list of what is missing. |
 | ➕ **C++ runtime pieces** | C++ exceptions (`_CxxThrowException`, `__CxxFrameHandler4`) and `msvcp140`, the C++ standard library. |
 | ⚡ **Truly asynchronous I/O** | Every read and write finishes before the call returns (then reports like Windows: event, port packet or APC). Correct, but a slow disk read blocks the calling thread. |
-| 🔒 **Smaller gaps** | Mutexes do not report `WAIT_ABANDONED` when their owner dies; no `CreateProcess`; thread affinity is recorded but not applied (macOS has none); `SEC_IMAGE` mappings are refused. |
+| 🔒 **Smaller gaps** | No `CreateProcess`; thread affinity is recorded but not applied (macOS has none); `SEC_IMAGE` mappings are refused. |
 | 🧑‍💻 **A run on a real MacBook Neo** | Every Mac result so far comes from GitHub's Apple silicon runners. Nobody has run larp-native on the target laptop yet. |
 
 ### 🍏 Tuned for the MacBook Neo
@@ -433,7 +435,8 @@ The **Native port** workflow (`.github/workflows/native.yml`) runs on every push
 runs the whole suite on Linux (debug and release) and on an Apple silicon Mac as an x86-64
 program under Rosetta, then runs `hello.exe`, `winapi.exe` and `everything.exe` on both. The
 Mac job has one extra test: it sets a thread's Windows priority and asks macOS which QoS class
-the thread really got. To run them on your own Mac (Rosetta installed:
+the thread really got. On its first run it caught a mistake in the test itself, and showed that
+macOS gives each priority exactly the class larp-native asks for. To run them on your own Mac (Rosetta installed:
 `softwareupdate --install-rosetta --agree-to-license`):
 
 ```bash

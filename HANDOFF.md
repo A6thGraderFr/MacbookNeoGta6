@@ -41,22 +41,31 @@ the newest one is a big step:
 > every thread. Windows thread priorities now pick the Mac's performance or efficiency cores.
 > A third test program, `everything.exe`, imports `plugin.dll`, loads and frees `extra.dll`,
 > and checks all of it in 17 lines. That makes **1,397 Windows functions (561 kernel32, 836 C
-> runtime), about 25,500 lines of Rust, and 95 tests** (96 on a Mac), all passing on Linux.
+> runtime), about 25,900 lines of Rust, and 96 tests** (97 on a Mac), all passing on Linux.
+>
+> 🆕 **Latest (`ecdc0a8`): abandoned mutexes.** A mutex whose owner thread ends without
+> releasing it is now reported the Windows way: the next wait to take it returns
+> `WAIT_ABANDONED_0`. One more of kernel32's known gaps closed.
 
 **It works on a Mac.** The first 42 tests have passed on an Apple silicon Mac under Rosetta
-since `7a467bd`, and the C runtime and kernel32 passed on their first run there (`3e1e9bf`):
-all 87 tests then, single-threaded and in parallel, with `hello.exe` and `winapi.exe` printing
-exactly what they print on Linux. The Mac job for this round's commits waits on GitHub's
-scarce Mac runners; see the Actions tab for its result. So the native road's open questions
-are about size (porting larp itself, then the renderer), not about whether the approach holds
-up on the Mac.
+since `7a467bd`; the C runtime and kernel32 passed on their first run there (`3e1e9bf`: all 87
+tests, with `hello.exe` and `winapi.exe` printing exactly what they print on Linux); and this
+round's first Mac run (`11a5a6b`, after GitHub twice had no Mac free) passed **90 of its 91
+library tests**. Every new part works under Rosetta: timers, the thread pool, completion ports,
+mappings, APCs, resources. The one failure was the test's own mistake, and it proved the Mac
+tuning works: macOS really gave the thread the QoS class each Windows priority asks for
+(user-interactive, user-initiated, utility, background), but the test expected the wrong class
+after background mode on a thread still at lowest priority. Fixed in `c50fb30`. The next full
+Mac run, which also runs the three programs, waits on GitHub's scarce Mac runners (see the
+Actions tab). So the native road's open questions are about size (porting larp itself, then
+the renderer), not about whether the approach holds up on the Mac.
 
 ## 🧭 Where everything stands
 
 | Road | What works | Ran on a Mac? | Next |
 |---|---|---|---|
 | 🍷 **Wine** (Mac kit) | `larp.exe` builds in release on every push; the kit packs; the launcher passes dry runs with both Wine paths | ❌ Not yet | Download the kit, run `Start on Mac.command --check-copies`, then the game; send back `logs/play-*.log` |
-| 🦀 **No Wine** (`crates/larp-native`) | Memory, executables and DLLs, threads, timers, the thread pool, completion ports, exceptions, the C runtime, kernel32; `hello.exe`, `winapi.exe` and `everything.exe` (with three DLLs) run start to finish | ✅ The 87 tests and two programs of `3e1e9bf` pass under Rosetta (CI); this round's Mac job is queued on GitHub's runners | Move `larp-hle` off the `windows` crate onto larp-native |
+| 🦀 **No Wine** (`crates/larp-native`) | Memory, executables and DLLs, threads, timers, the thread pool, completion ports, exceptions, the C runtime, kernel32; `hello.exe`, `winapi.exe` and `everything.exe` (with three DLLs) run start to finish | ✅ Under Rosetta (CI): all 87 tests and two programs of `3e1e9bf`; this round, 90 of 91 library tests at `11a5a6b` (the one failure was the test's expectation, fixed in `c50fb30`); a full run of the latest commit is queued on GitHub's runners | Move `larp-hle` off the `windows` crate onto larp-native |
 | 🪟 **Windows** | Behaves like upstream larp-amd (Mac changes stay off) | n/a | Nothing |
 
 ## 🦀 The native port, layer by layer
@@ -73,10 +82,10 @@ Each layer stands on the ones above it in this table. Line counts include each l
 | 1 | Exceptions | `src/exception.rs`, `src/exception/` | 2,128 | 9 | macOS signals become Windows exceptions; `__try`/`__except`/`__finally`, unwinding, `setjmp`/`longjmp` |
 | 2 | C runtime | `src/crt.rs`, `src/crt/` | 9,530 | 24 | 836 functions: `printf`, `malloc`, strings, files, time, maths, `_beginthreadex` |
 | 3 | Whole programs | `examples/run.rs`, `tests/run_example.rs` | | 5 | Load, bind, run, exit with the program's code; the program's own DLLs from beside it |
-| 4 | kernel32 | `src/kernel32.rs`, `src/kernel32/` | 10,450 | 25 | 561 functions: the Windows API itself (below) |
-| 5 | **…its new parts** 🆕 | `kernel32/{timer,pool,port,mapping,resource}.rs`, the loader in `module.rs` | (in the 10,450) | (in the 25) | Timers, the thread pool, completion ports, mappings, resources, DLLs, QoS |
+| 4 | kernel32 | `src/kernel32.rs`, `src/kernel32/` | 10,580 | 26 (25 off a Mac) | 561 functions: the Windows API itself (below) |
+| 5 | **…its new parts** 🆕 | `kernel32/{timer,pool,port,mapping,resource}.rs`, the loader in `module.rs` | (in the 10,580) | (in the 26) | Timers, the thread pool, completion ports, mappings, resources, DLLs, QoS, abandoned mutexes |
 
-The whole crate is about 25,500 lines. `larp_native::bind(dll, symbol)` finds any import in the
+The whole crate is about 25,900 lines. `larp_native::bind(dll, symbol)` finds any import in the
 C runtime first, then in kernel32, so a program can import a function from whichever DLL
 name it likes (`kernel32`, `kernelbase`, `ntdll` or an `api-ms-win-core-*` set).
 
@@ -87,6 +96,7 @@ What a game does besides "start a thread and open a file", in plain words:
 | What | In plain words | Where |
 |---|---|---|
 | **Waits that wake the right thread** | Every waiting thread now sleeps on its own condition variable, listed under each object it waits for. Setting an event wakes the threads waiting on that event and nobody else. | `object.rs` |
+| **Abandoned mutexes** 🆕 | Each thread lists the mutexes it owns. If it ends holding one, the mutex is freed and marked abandoned, its waiters wake, and the next wait to take it returns `WAIT_ABANDONED_0` plus its index (with "wait for all", the index of the first abandoned one), then the mark is cleared, as on Windows. The thread pool's waits count it as signaled. | `object.rs`, `thread.rs` |
 | **APCs and alertable waits** | A thread can be handed a function to run "next time you are idle in an alertable wait" (`QueueUserAPC`, `SleepEx(…, TRUE)`, the `…Ex` waits). The wait then returns `WAIT_IO_COMPLETION`. Timers and `ReadFileEx` use this to call back. | `object.rs`, `thread.rs` |
 | **Waitable timers** | Objects that become signaled at a time, once or every N ms, optionally queuing a routine as an APC. One service thread holds every timer in a sorted map and sleeps until the next. | `timer.rs` |
 | **Timer queues** | The older timer API: callbacks run on the thread pool, with Windows' rules for deleting a timer whose callback is running (wait for it, signal an event, or `ERROR_IO_PENDING`). | `timer.rs` |
@@ -128,7 +138,7 @@ file by file:
 | `kernel32.rs` | The function table, binding, the handle table, error codes (`GetLastError` values), string helpers that follow Windows' copy-out rules |
 | `kernel32/park.rs` | An address-keyed parking lot (128 stripes): threads sleep on an address and are woken by it. Every lock below is built on it |
 | `kernel32/sync.rs` | Critical sections, SRW locks, condition variables, `InitOnce`, `WaitOnAddress`, lock-free lists (SList), and ntdll's `Rtl*` names for them |
-| `kernel32/object.rs` | Events, semaphores, mutexes, `WaitForSingleObject`, `WaitForMultipleObjects` (any or all), `SignalObjectAndWait`, named objects, `CloseHandle`, `DuplicateHandle` |
+| `kernel32/object.rs` | Events, semaphores, mutexes (abandoned ones too), `WaitForSingleObject`, `WaitForMultipleObjects` (any or all), `SignalObjectAndWait`, named objects, `CloseHandle`, `DuplicateHandle` |
 | `kernel32/thread.rs` | `CreateThread` (suspended or not), `ExitThread`, exit codes, thread names, `Sleep`, TLS slots, fiber-local storage with its callbacks |
 | `kernel32/memory.rs` | `VirtualAlloc` and friends over `vm`, write watching, heaps (`HeapAlloc`, private heaps), `LocalAlloc`/`GlobalAlloc` |
 | `kernel32/file.rs` | `CreateFile`, `ReadFile`/`WriteFile` (with overlapped offsets and events), file sizes, times and attributes, folders, `FindFirstFile`, paths, temp files, disk space, the console |
@@ -140,7 +150,7 @@ file by file:
 | `kernel32/mapping.rs` 🆕 | File mappings and views |
 | `kernel32/resource.rs` 🆕 | Resources, with Windows' language fallback |
 | `kernel32/text.rs` | UTF-16 ↔ UTF-8 and other code pages, `lstr*`, string comparison and case mapping, the locale (en-US), `FormatMessage` |
-| `kernel32/tests.rs` | 23 tests that call each area through its exported address, with Windows' calling convention (one runs on macOS only) |
+| `kernel32/tests.rs` | 24 tests that call each area through its exported address, with Windows' calling convention (one runs on macOS only) |
 
 ### How it is built (the decisions worth knowing)
 
@@ -180,7 +190,6 @@ file by file:
 | Missing | Why it matters, and how hard |
 |---|---|
 | Truly asynchronous I/O | Every read and write finishes before the call returns, then reports the Windows way (event, port packet, pool callback or APC). Correct, but a slow read blocks its thread; a host I/O thread (or `dispatch_io` on macOS) would fix it |
-| `WAIT_ABANDONED` | A mutex whose owner thread ended is not reported as abandoned |
 | `SuspendThread` on a running thread, `TerminateThread`, `GetThreadContext` | POSIX cannot stop another thread from outside without signals; `SuspendThread` only counts today (with a warning) |
 | `RtlAddFunctionTable` for generated code | Accepted and ignored, so an exception inside code the program generates cannot unwind |
 | Processes, pipes, `DeviceIoControl`, file locks, directory change notifications | Rare in a game; add when the title's import list asks |
@@ -308,6 +317,10 @@ systems. These are the ones worth remembering, grouped by where they came from.
   `ERROR_ABANDONED_WAIT_0` (735), so the handle table counts port handles.
 - **A plain wait on a completion port must not take a packet.** Only
   `GetQueuedCompletionStatus` takes one; a thread-local flag tells the wait which it is.
+- **An abandoned mutex is reported once, to whoever takes it next.** The thread that takes it
+  becomes its owner (recursion 1) and gets `WAIT_ABANDONED_0 + index`; the mark is then gone, so
+  the next owner gets a plain `WAIT_OBJECT_0`. A mutex created owned (`CreateMutex(…, TRUE, …)`)
+  counts as held from the start, and is abandoned the same way if its creator ends.
 
 ### 🧪 Testing lessons
 
@@ -334,6 +347,13 @@ systems. These are the ones worth remembering, grouped by where they came from.
   without counting the new reference when another DLL imported it, so freeing `extra.dll`
   would have unloaded `plugin.dll` under the program. Caught while writing the fixture, before
   it ran; `own_module` now separates the never-freed modules from counted ones.
+- **The Mac can be right while the test is wrong (again).** The first Mac run of this round
+  failed one test: it set priorities 2, 0, -1, -2, then background mode on and off, and expected
+  user-initiated at the end. macOS answered background, which is correct: ending background mode
+  gives the thread back its own priority's class, and its priority was still lowest (-2). The
+  five other readings matched exactly. The test now sets normal priority before background mode,
+  so it checks both the override and the restore. The readings, as numbers: user-interactive
+  0x21, user-initiated 0x19, utility 0x11, background 0x09.
 
 ### 🚦 GitHub and CI
 
@@ -369,14 +389,16 @@ systems. These are the ones worth remembering, grouped by where they came from.
 
 **The native road (can be done here, without a Mac):**
 
-1. Watch this round's Mac CI job (it waits on GitHub's scarce Mac runners; re-run it if it is
-   cancelled with zero steps). Expect 96 of 96, and `everything.exe` printing the same 17 lines
-   as on Linux.
+1. Watch the Mac CI job for the latest commit (it waits on GitHub's scarce Mac runners; re-run
+   it if it is cancelled with zero steps, which means no runner took it, not a failure). Expect
+   97 of 97 (`11a5a6b` already passed 90 of 91 library tests there, the one failure being the
+   test's own expectation), then `hello.exe`, `winapi.exe` and `everything.exe` printing exactly
+   what they print on Linux.
 2. Start moving `larp-hle` off the `windows` crate: its memory (`xmem`) onto `vm` and `section`,
    its vectored handlers onto `exception::add_vectored_handler`, its threads, events and files onto
    the same code kernel32 now uses. This is what turns larp itself into a macOS program.
 3. Fill the remaining gaps in the order the game's own imports need them: C++ exceptions and
-   `msvcp140`, truly asynchronous file reads, `WAIT_ABANDONED`, and whichever system DLLs
+   `msvcp140`, truly asynchronous file reads, and whichever system DLLs
    (`advapi32`, `bcrypt`, …) the import list names.
 4. The Metal renderer, last and largest: `larp-shader` already builds for macOS, and Apple's Metal
    Shader Converter can take its DXIL.
@@ -784,6 +806,30 @@ relocation rule). Plain-words tour above ("New this round").
 - **Tests:** +8 on Linux (2 resource, priorities map, completion ports, file mappings, pool work
   and timer queues, APCs, `everything.exe`), +1 on a Mac (QoS read back). 95 on Linux, debug and
   release; clippy clean for Linux and `x86_64-apple-darwin`; Windows check clean.
+
+## Done (native port, layer 5 follow-ups: the first Mac run, abandoned mutexes)
+
+- **Docs** (`eded9f6`): README "Running without Wine" status section, this file's new-round
+  section and field notes, `docs/native-macos.md` for the new kernel32 parts.
+- **First Mac run of the round** (run `48384707515`, `11a5a6b`): cancelled twice with zero steps
+  (no Apple silicon runner: "The job was not acquired by Runner of type hosted even after
+  multiple attempts"), then ran on the third try: 90 of 91 library tests passed. The failure was
+  `a_thread_runs_at_the_qos_its_priority_asks_for`'s expectation (left `[33, 25, 17, 9, 9, 9]`,
+  expected `[…, 9, 9, 25]`); fixed in `c50fb30` (sequence now 2, 0, -1, -2, 0, background on,
+  background off). The job stops at the first failing step, so the integration tests and the
+  three programs did not run on the Mac that time.
+- **Abandoned mutexes** (`ecdc0a8`): `Mutant.abandoned`; `ThreadState.mutexes` (weak references
+  to the mutexes a thread owns: added when a wait takes a free mutex or `CreateMutex` makes one
+  owned, removed by the last `ReleaseMutex`); `object::abandon_mutexes` runs from
+  `ThreadState::finish` (after `DLL_THREAD_DETACH`, so a DLL can still release them) and frees,
+  marks and wakes each still-owned one under `changed`. `acquire` returns whether it took an
+  abandoned mutex, and `wait` returns `WAIT_ABANDONED_0` (0x80) plus the index. Lock order: the
+  wait lock before a thread's mutex list. Pool waits map `WAIT_ABANDONED_0` to `WAIT_OBJECT_0`.
+  Threads that are not started by `CreateThread` (the main thread, pool workers) do not abandon
+  anything: the main thread ending is the process ending, and workers never end.
+- **Tests:** +1 (`a_mutex_whose_owner_ends_is_abandoned`: take and leave, wait-all index 0x81,
+  created owned). 96 on Linux (97 on a Mac), debug and release, 20 full library runs in a row;
+  clippy clean for Linux and `x86_64-apple-darwin`; Windows check clean.
 
 ## Native macOS: what builds today (no Wine)
 Checked with `cargo check --target x86_64-apple-darwin` (clang standing in for Apple's C

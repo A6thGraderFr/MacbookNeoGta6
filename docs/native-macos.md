@@ -15,12 +15,15 @@ macOS' `shm_open` refuses `O_CLOEXEC`; macOS will not map a shared-memory object
 copy-on-write (those views are now private copies); and Rust gives each thread an 8 KiB signal
 stack on most x86-64 Linux machines, which a debug build's fault handler overflows (threads
 that can fault now get 128 KiB of their own). **The 42 tests of those layers pass on both.**
-The C runtime (24 tests), running whole programs (5) and `kernel32` (24, and a 25th on the Mac
-only) bring the total to **95 on Linux and 96 on the Mac**, all passing on Linux in debug and
+The C runtime (24 tests), running whole programs (5) and `kernel32` (25, and a 26th on the Mac
+only) bring the total to **96 on Linux and 97 on the Mac**, all passing on Linux in debug and
 release. The previous round (87 tests) passed on its first Mac run (`3e1e9bf`), single-threaded
 and in parallel, with `hello.exe` and `winapi.exe` printing there exactly what they print on
-Linux; this round's Mac run is queued behind GitHub's Apple silicon runners (twice now no
-runner was free and the job was cancelled before it started).
+Linux. This round's first Mac run (`11a5a6b`, on the third try: twice GitHub had no Apple
+silicon runner free) passed 90 of its 91 library tests, every new part included. The one
+failure was the test's own expectation: macOS gave the thread exactly the QoS class each
+priority asks for, and the test expected the wrong one after background mode (fixed in
+`c50fb30`). A full run of the latest commit waits for a runner.
 
 **New this round:** the rest of the Windows API a game's start-up and worker threads lean on:
 alertable waits and APCs, waitable timers and timer queues, the thread pool (work, waits,
@@ -32,7 +35,7 @@ render and audio threads land on the two performance cores and its background wo
 efficiency cores), SRW locks spin briefly before they sleep, a waiter is woken only when what it
 waits on changes, and the crate is built with one code-generation unit in release.
 
-In numbers: **1,397 Windows functions** (836 in the C runtime, 561 in `kernel32`), about 25,500
+In numbers: **1,397 Windows functions** (836 in the C runtime, 561 in `kernel32`), about 25,900
 lines of Rust.
 
 ## What is done: `crates/larp-native`
@@ -47,7 +50,7 @@ lines of Rust.
 | Shared user data | `src/shared.rs` | `KUSER_SHARED_DATA` at `0x7ffe0000` (time, tick count, OS version, processor features), read-only to the title, its clocks refreshed every millisecond through a second, writable view of the same page | (in the above) |
 | Exceptions | `src/exception.rs`, `src/exception/` | signals to Windows exceptions: access violations (read/write/execute, guard pages), illegal and privileged instructions, divide by zero and float faults, breakpoints; vectored handlers; the title's `__try`/`__except`/`__finally` through its unwind tables (`RtlVirtualUnwind` with epilogs and chained entries, `__C_specific_handler`, `RtlUnwindEx`, `RtlUnwind`, `_local_unwind`); `RaiseException`; `RtlCaptureContext`/`RtlRestoreContext`; `setjmp`/`longjmp` (a `longjmp` unwinds to the `setjmp` frame, running the `__finally` blocks between, as on Windows); the unhandled-exception filter and a crash report | 9 |
 | C runtime | `src/crt.rs`, `src/crt/` | the title's `ucrtbase`/`api-ms-win-crt-*` imports and the C parts of `vcruntime140`: 836 functions (see "The C runtime" below) | 24 |
-| Windows API | `src/kernel32.rs`, `src/kernel32/` | `kernel32`, `kernelbase`, `ntdll` and the `api-ms-win-core-*` sets: threads (with QoS), locks, waits and APCs, timers, the thread pool, completion ports, TLS and FLS, virtual memory, heaps and file mappings, files and the console, clocks and the calendar, system information, modules and DLLs from disk, resources, code pages and strings: 561 functions (see "The Windows API" below) | 25 (24 off a Mac) |
+| Windows API | `src/kernel32.rs`, `src/kernel32/` | `kernel32`, `kernelbase`, `ntdll` and the `api-ms-win-core-*` sets: threads (with QoS), locks, waits and APCs, timers, the thread pool, completion ports, TLS and FLS, virtual memory, heaps and file mappings, files and the console, clocks and the calendar, system information, modules and DLLs from disk, resources, code pages and strings: 561 functions (see "The Windows API" below) | 26 (25 off a Mac) |
 
 The test exe is `tests/fixtures/title.c`, built freestanding by `tests/fixtures/build.sh` (clang,
 lld-link, llvm-dlltool; no Windows SDK) and checked in as `title.exe`. It has imports,
@@ -205,6 +208,8 @@ ones, over `vm`, `section`, `image`, `teb`, `exception` and the host's threads a
   ports) are checked and taken under one wait lock, so `WaitForMultipleObjects` with `bWaitAll`
   takes all of them or none. Each waiting thread sleeps on its own condition variable and is
   listed under the objects it waits on, so setting an event wakes that event's waiters only.
+  A mutex whose owner thread ends without releasing it is abandoned: it is freed, its waiters
+  wake, and the next wait to take it returns `WAIT_ABANDONED_0` plus its index, as on Windows.
   Handles count in fours from `0x1000`; `-1` and `-2` are the current process and thread.
 - **APCs and alertable waits:** each thread has an APC queue. `QueueUserAPC`, a waitable timer's
   completion routine and `ReadFileEx`/`WriteFileEx` completions queue there; an alertable wait
@@ -214,8 +219,9 @@ ones, over `vm`, `section`, `image`, `teb`, `exception` and the host's threads a
   in order and sleeps until the first. Waitable timers (one-shot or periodic, manual or
   auto-reset, with completion routines; due times absolute or relative, in 100 ns units),
   timer queues (`CreateTimerQueueTimer`, with deletion that can wait for running callbacks or
-  signal an event once they are done) and the thread pool's timers all use it. Periodic timers are scheduled from their
-  due time, not from when the callback ran, so they do not drift.
+  signal an event once they are done) and the thread pool's timers all use it. Periodic
+  timers are scheduled from their due time, not from when the callback ran, so they do not
+  drift.
 - **The thread pool:** `TrySubmitThreadpoolCallback`, work items, waits, timers and I/O
   (`CreateThreadpoolWork`/`Wait`/`Timer`/`Io`, `Submit`, `Set`, `WaitFor...Callbacks` with
   cancel), callback environments, cleanup groups, the `...WhenCallbackReturns` calls,
@@ -249,10 +255,10 @@ ones, over `vm`, `section`, `image`, `teb`, `exception` and the host's threads a
 - **Files:** `CreateFile` (all dispositions, folders with `FILE_FLAG_BACKUP_SEMANTICS`, delete on
   close), `ReadFile`/`WriteFile` with OVERLAPPED offsets and events (completed at once),
   sizes, pointers, times, attributes, `ReadFileEx`/`WriteFileEx` (their completion routine
-  runs as an APC), completion ports (above), `GetFileInformationByHandle(Ex)`, folders, `FindFirstFile`
-  with Windows' wildcards, moving and copying, the current folder, temp files, disk and volume
-  queries, and the console (`WriteConsoleW`, code page 65001). Paths go through the C runtime's
-  path mapper, so larp maps the title's paths in one place.
+  runs as an APC), completion ports (above), `GetFileInformationByHandle(Ex)`, folders,
+  `FindFirstFile` with Windows' wildcards, moving and copying, the current folder, temp files,
+  disk and volume queries, and the console (`WriteConsoleW`, code page 65001). Paths go through
+  the C runtime's path mapper, so larp maps the title's paths in one place.
 - **System:** `QueryPerformanceCounter` at 10 MHz, file times and the calendar (from 1601),
   local time and the time zone, `GetSystemInfo`, memory status, processor features as the CPU
   (Rosetta's, on a Mac) reports them, logical processor information, the version (10.0.19041),
@@ -292,18 +298,17 @@ ones, over `vm`, `section`, `image`, `teb`, `exception` and the host's threads a
   queries, and `FormatMessage` (inserts, allocated buffers, common system messages).
 - **Not in it yet:** truly asynchronous file I/O (an overlapped read completes before the call
   returns; its packet or APC is delivered as Windows would), processes and pipes,
-  `DeviceIoControl`, file locks, directory change notifications, `WAIT_ABANDONED` for a mutex
-  whose owner exits, system DLLs loaded from disk (they are always the pretend modules), and
-  `GetThreadContext`. As with the C runtime, a program that imports one is refused at load with
-  the names.
+  `DeviceIoControl`, file locks, directory change notifications, system DLLs loaded from disk
+  (they are always the pretend modules), and `GetThreadContext`. As with the C runtime, a
+  program that imports one is refused at load with the names.
 
 ## What is left, in order
 
 1. **Bind the real title's imports to larp's runtime** and start it with `process::load` and
    `Title::run`. Done for programs that import the C runtime and `kernel32`, and for programs
-   that bring their own DLLs (see `hello.exe`, `winapi.exe` and `everything.exe`). What remains is item 2 (the title's console imports are larp's own HLE
-   modules), and whatever of the "not in it yet" lists of the C runtime and `kernel32` the title
-   imports.
+   that bring their own DLLs (see `hello.exe`, `winapi.exe` and `everything.exe`). What
+   remains is item 2 (the title's console imports are larp's own HLE modules), and whatever
+   of the "not in it yet" lists of the C runtime and `kernel32` the title imports.
 2. **`larp-hle` and `larp-gpu` off Windows.** Both use the `windows` crate throughout
    (167k lines together), which does not build for macOS. The memory, section, thread and
    exception calls map onto `larp-native` one for one: `xmem` onto `vm` and `section`, the
@@ -352,7 +357,7 @@ ones, over `vm`, `section`, `image`, `teb`, `exception` and the host's threads a
   processor.
 - **`kernel32`'s threads:** `SuspendThread` on a running thread only counts (POSIX cannot stop
   another thread from outside without signals; it logs a warning), `TerminateThread` fails,
-  `GetThreadContext` is not there. A mutex whose owner exits is not reported as abandoned.
+  `GetThreadContext` is not there.
 - **`kernel32`'s waits** all share one lock (each waiter has its own condition variable, and
   only an object's own waiters are woken). If the title waits very often from many threads the
   lock is the place to split up next.
