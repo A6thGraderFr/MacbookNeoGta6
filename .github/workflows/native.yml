@@ -4,8 +4,14 @@ name: Native port
 # running the title with no Wine (docs/native-macos.md): on Linux x86-64,
 # and as an x86-64 macOS program under Rosetta on an Apple silicon runner,
 # which is how it runs on the Mac.
+#
+# Once per commit, on main: each run asks GitHub for an Apple silicon
+# runner, and those are scarce (a job no runner takes is cancelled and the
+# run shows as failed with no test run). Pushing the same commit to a work
+# branch too would ask twice. Other branches can start it by hand.
 on:
   push:
+    branches: [main]
     paths:
       - "crates/larp-native/**"
       - "crates/larp-pe/**"
