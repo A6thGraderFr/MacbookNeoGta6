@@ -24,6 +24,9 @@
 //!   thread;
 //! - [`crt`]: the title's C runtime (the `ucrtbase` and `api-ms-win-crt-*`
 //!   functions, and the C parts of `vcruntime140`), in Rust;
+//! - [`kernel32`]: the Windows API itself (`kernel32`, `kernelbase`, the
+//!   `ntdll` functions titles import): threads, locks, waits, memory,
+//!   heaps, files, time, modules, text, exceptions;
 //! - [`shared`]: memory shared with the title, such as the
 //!   `KUSER_SHARED_DATA` page.
 //!
@@ -40,6 +43,8 @@ pub mod exception;
 #[cfg(all(unix, target_arch = "x86_64"))]
 pub mod image;
 #[cfg(all(unix, target_arch = "x86_64"))]
+pub mod kernel32;
+#[cfg(all(unix, target_arch = "x86_64"))]
 pub mod process;
 #[cfg(unix)]
 pub mod section;
@@ -49,3 +54,11 @@ pub mod shared;
 pub mod teb;
 #[cfg(unix)]
 pub mod vm;
+
+/// Binds an import of the title's to this crate's function for it: the C
+/// runtime's ([`crt::bind`]) or the Windows API's ([`kernel32::bind`]).
+/// `None` for a DLL or function not here.
+#[cfg(all(unix, target_arch = "x86_64"))]
+pub fn bind(dll: &str, symbol: &larp_pe::ImportSymbol) -> Option<usize> {
+    crt::bind(dll, symbol).or_else(|| kernel32::bind(dll, symbol))
+}

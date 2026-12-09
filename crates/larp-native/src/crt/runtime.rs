@@ -563,6 +563,46 @@ fn end(code: i32) -> ! {
     handler(code)
 }
 
+// --- what kernel32 shares with the C runtime -----------------------------------
+
+/// `ExitProcess`'s end: stdio flushed (as the C runtime's DLL does when the
+/// process detaches), no `atexit` functions, then the exit handler.
+pub(crate) fn exit_process(code: i32) -> ! {
+    super::stdio::flush_all();
+    end(code)
+}
+
+/// The command line, narrow and wide (`GetCommandLineA`/`W`).
+pub(crate) fn command_line() -> (*const c_char, *const u16) {
+    ensure_args();
+    (ACMDLN.load(Ordering::Acquire), WCMDLN.load(Ordering::Acquire))
+}
+
+/// The program's own path, as the title was told it (`GetModuleFileName`).
+pub(crate) fn program() -> String {
+    ensure_args();
+    // SAFETY: our own NUL-terminated string.
+    unsafe { narrow(PGMPTR.load(Ordering::Acquire)) }
+}
+
+/// A variable's value (`GetEnvironmentVariable`).
+pub(crate) fn env_get(name: &str) -> Option<String> {
+    // SAFETY: inside our own entry.
+    lookup(name).map(|(n, _)| unsafe { narrow(n) })
+}
+
+/// Sets a variable, or removes it with `None` (`SetEnvironmentVariable`).
+pub(crate) fn env_set(name: &str, value: Option<&str>) -> bool {
+    put(name, value.unwrap_or(""))
+}
+
+/// Every variable as `NAME=value` (`GetEnvironmentStrings`).
+pub(crate) fn env_all() -> Vec<String> {
+    let vars = env().lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: our own entries.
+    vars.iter().map(|v| unsafe { narrow(v.narrow) }).collect()
+}
+
 fn atexit_list() -> &'static Mutex<Vec<usize>> {
     static L: Mutex<Vec<usize>> = Mutex::new(Vec::new());
     &L

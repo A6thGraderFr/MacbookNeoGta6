@@ -1,13 +1,12 @@
 #!/bin/sh
-# Rebuilds title.exe from title.c and hello.exe from hello.c: clang, lld-link
-# and llvm-dlltool (LLVM 18 or later), no Windows SDK. Run from this directory.
+# Rebuilds title.exe, hello.exe and winapi.exe from their C sources: clang,
+# lld-link and llvm-dlltool (LLVM 18 or later), no Windows SDK.
 set -eu
 cd "$(dirname "$0")"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 llvm-dlltool -m i386:x86-64 -d host.def -l "$work/host.lib"
-# The C runtime's DLLs, each with the functions title.c and hello.c import
-# from it.
+# The C runtime's DLLs, each with the functions the programs import from it.
 crt_lib() {
     name=$1
     shift
@@ -37,3 +36,16 @@ clang --target=x86_64-pc-windows-msvc -O1 -fno-stack-protector -fms-extensions \
 lld-link /nologo /out:hello.exe /entry:entry /subsystem:console /nodefaultlib \
     /dynamicbase /highentropyva /base:0x140000000 /timestamp:0 /noimplib \
     "$work/hello.obj" $crt_libs
+
+# winapi.exe: a console program that uses the Windows API (kernel32).
+{
+    echo "LIBRARY kernel32.dll"
+    echo EXPORTS
+    grep -o '^K [^(]*' winapi.c | sed 's/.*[ *]\([A-Za-z0-9_]*\)$/    \1/'
+} > "$work/kernel32.def"
+llvm-dlltool -m i386:x86-64 -d "$work/kernel32.def" -l "$work/kernel32.lib"
+clang --target=x86_64-pc-windows-msvc -O1 -fno-stack-protector -fms-extensions \
+    -ffreestanding -fno-builtin -fasync-exceptions -c winapi.c -o "$work/winapi.obj"
+lld-link /nologo /out:winapi.exe /entry:entry /subsystem:console /nodefaultlib \
+    /dynamicbase /highentropyva /base:0x140000000 /timestamp:0 /noimplib \
+    "$work/winapi.obj" $crt_libs "$work/kernel32.lib"

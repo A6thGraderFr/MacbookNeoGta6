@@ -51,7 +51,8 @@ pub struct Title {
 pub fn load(bytes: &[u8], options: Options, bind: &mut dyn FnMut(&str, &ImportSymbol) -> usize) -> Result<Title, ImageError> {
     signal::install().map_err(|_| ImageError::Malformed("cannot install the signal handlers"))?;
     let image = Image::map(bytes, options.placement, bind)?;
-    teb::init_process(teb::ProcessInfo { image_base: image.base(), processors: options.processors, heap: 0 })?;
+    let heap = crate::kernel32::process_heap();
+    teb::init_process(teb::ProcessInfo { image_base: image.base(), processors: options.processors, heap })?;
     let tls_index = image.tls().map(|tls| teb::register_tls(image.base(), &tls));
     let shared_data = if options.shared_data {
         shared::map(shared::Machine { processors: options.processors, physical_pages: options.physical_pages })
@@ -71,8 +72,9 @@ impl Title {
 
     /// Starts the title: a thread with the stack its headers reserve, its
     /// TEB, the TLS callbacks with `DLL_PROCESS_ATTACH`, then the entry
-    /// point. The handle's result is the entry point's return value (a
-    /// title normally ends the process itself, through `ExitProcess`).
+    /// point. The handle's result is the entry point's return value, or
+    /// the code it gave `ExitThread` (a title normally ends the process
+    /// itself, through `ExitProcess`).
     ///
     /// # Safety
     /// The title's imports must be bound to working functions: this runs
@@ -88,8 +90,9 @@ impl Title {
                 unsafe {
                     let thread = teb::attach().expect("no memory for the title's main TEB");
                     teb::run_tls_callbacks(teb::DLL_PROCESS_ATTACH);
-                    let entry: extern "win64" fn() -> u32 = std::mem::transmute(entry);
-                    let code = entry();
+                    // The entry point takes no argument; the guarded call
+                    // passes it one it ignores.
+                    let code = crate::kernel32::run_guarded(entry, 0);
                     drop(thread);
                     code
                 }

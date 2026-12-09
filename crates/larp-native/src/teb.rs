@@ -254,24 +254,36 @@ fn new_block(template: &TlsTemplate) -> Result<usize, VmError> {
     Ok(block)
 }
 
-/// The kernel's id of the calling thread.
+/// The calling thread's id, as Windows hands them out: unique in the
+/// process, a multiple of 4, never 0 (`GetCurrentThreadId`, the TEB's
+/// `ClientId`). The kernel's ids do not fit: macOS's are 64-bit.
 pub fn thread_id() -> usize {
-    #[cfg(target_os = "linux")]
-    {
-        // SAFETY: no arguments.
-        (unsafe { libc::gettid() }) as usize
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let mut id = 0u64;
-        // SAFETY: the calling thread; an id to fill.
-        unsafe { libc::pthread_threadid_np(0 as libc::pthread_t, &mut id) };
-        id as usize
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        0
-    }
+    THREAD_ID.with(|id| match id.get() {
+        0 => {
+            let new = new_thread_id();
+            id.set(new);
+            new
+        }
+        id => id,
+    })
+}
+
+static NEXT_THREAD_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0x100);
+
+thread_local! {
+    static THREAD_ID: Cell<usize> = const { Cell::new(0) };
+}
+
+/// An id for a thread about to start (`CreateThread` returns it before the
+/// thread runs); the thread takes it with [`adopt_thread_id`].
+pub fn new_thread_id() -> usize {
+    NEXT_THREAD_ID.fetch_add(4, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Gives the calling thread `id`, from [`new_thread_id`], before anything
+/// asked for its id.
+pub fn adopt_thread_id(id: usize) {
+    THREAD_ID.with(|cell| cell.set(id));
 }
 
 /// Makes `teb` the calling thread's: from now on, the title's code finds

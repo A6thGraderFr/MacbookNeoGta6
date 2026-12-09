@@ -44,6 +44,11 @@ mod time;
 pub use runtime::{set_command_line, set_exit_handler};
 pub use stdio::set_path_mapper;
 
+// Shared with `kernel32`, which keeps the same process state.
+pub(crate) use runtime::{command_line, env_all, env_get, env_set, exit_process, program};
+pub(crate) use stdio::{flush_all, host_path};
+pub(crate) use string::{narrow, to_lower_wide, to_upper_wide, units, utf8_to_utf16, utf16_to_utf8, wide, wide_class};
+
 /// Adds functions to an export table under their own names.
 macro_rules! exports {
     ($table:ident: $($name:ident),* $(,)?) => {

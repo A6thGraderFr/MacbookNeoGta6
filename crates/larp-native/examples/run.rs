@@ -1,6 +1,7 @@
 //! Runs a Windows x64 console program natively, without Wine: maps it with
-//! larp-native's loader, binds its imports to larp-native's C runtime,
-//! starts it as Windows starts a process, and exits with its exit code.
+//! larp-native's loader, binds its imports to larp-native's C runtime and
+//! Windows API (`kernel32`), starts it as Windows starts a process, and
+//! exits with its exit code.
 //!
 //! ```text
 //! cargo run -p larp-native --example run -- crates/larp-native/tests/fixtures/hello.exe [arguments...]
@@ -12,15 +13,15 @@
 //! cargo run -p larp-native --target x86_64-apple-darwin --example run -- crates/larp-native/tests/fixtures/hello.exe
 //! ```
 //!
-//! Programs that import anything but the C runtime (`kernel32.dll`, say)
-//! are refused with the list of what is missing: larp-native has no
-//! `kernel32` layer yet.
+//! A program that imports a function larp-native does not have (another
+//! DLL's, say `user32.dll`'s) is refused before any of it runs, with the
+//! list of what is missing.
 
 #[cfg(all(unix, target_arch = "x86_64"))]
 fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
 
-    use larp_native::{crt, process};
+    use larp_native::{bind, crt, process};
     use larp_pe::ImportSymbol;
 
     let mut args = std::env::args().skip(1);
@@ -42,7 +43,7 @@ fn main() -> std::process::ExitCode {
 
     let mut missing = Vec::new();
     let mut bind = |dll: &str, symbol: &ImportSymbol| {
-        crt::bind(dll, symbol).unwrap_or_else(|| {
+        bind(dll, symbol).unwrap_or_else(|| {
             missing.push(format!("{dll}!{symbol}"));
             unbound as *const () as usize
         })
@@ -62,7 +63,7 @@ fn main() -> std::process::ExitCode {
         return ExitCode::from(3);
     }
 
-    // SAFETY: every import is bound to larp-native's C runtime.
+    // SAFETY: every import is bound to larp-native's functions.
     let code = match unsafe { title.run() }.map(std::thread::JoinHandle::join) {
         Ok(Ok(code)) => code,
         Ok(Err(_)) => {

@@ -29,6 +29,8 @@ jobs:
         run: cargo test -p larp-native --release
       - name: Run a Windows program natively (hello.exe, no Wine)
         run: cargo run -p larp-native --example run -- crates/larp-native/tests/fixtures/hello.exe from Linux
+      - name: Run a Windows API program natively (winapi.exe, kernel32 without Windows)
+        run: cargo run -p larp-native --example run -- crates/larp-native/tests/fixtures/winapi.exe
 
   macos-rosetta:
     runs-on: macos-latest
@@ -49,3 +51,7 @@ jobs:
         run: |
           cargo run -p larp-native --target x86_64-apple-darwin --example run -- \
             crates/larp-native/tests/fixtures/hello.exe from macOS
+      - name: Run a Windows API program natively on the Mac (winapi.exe)
+        run: |
+          cargo run -p larp-native --target x86_64-apple-darwin --example run -- \
+            crates/larp-native/tests/fixtures/winapi.exe
