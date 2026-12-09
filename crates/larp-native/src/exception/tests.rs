@@ -216,7 +216,8 @@ fn the_handler_gets_room_on_threads_with_small_signal_stacks() {
     // Rust gives threads 8 KiB of signal stack on most x86-64 machines; a
     // debug build's handler needs more (CI crashed so).
     std::thread::spawn(|| {
-        const SMALL: usize = 8192;
+        // As small as the system takes (macOS refuses less than 32 KiB).
+        const SMALL: usize = if libc::MINSIGSTKSZ > 8192 { libc::MINSIGSTKSZ } else { 8192 };
         // SAFETY: a small signal stack of this thread's own, which stays
         // mapped (leaked) since it is switched away from below.
         unsafe {
