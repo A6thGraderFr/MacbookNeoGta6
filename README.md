@@ -185,7 +185,7 @@ code calls it exactly as it would call the real one on Windows.
 | Starting a title like Windows starts a process, `KUSER_SHARED_DATA` | ✅ Done, tested |
 | The game's C runtime (`ucrtbase`, `api-ms-win-crt-*`, the C parts of `vcruntime140`): 832 functions | ✅ Done, tested (C++ exceptions and `msvcp140` not yet) |
 | **kernel32 / kernelbase / ntdll** (the Windows API itself): 468 functions | ✅ Done, tested (no completion ports, waitable timers, thread pools or resources yet) |
-| Running whole Windows programs natively (`run` example: `hello.exe`, `winapi.exe`) | ✅ Works on Linux; waiting for a free Mac in CI |
+| Running whole Windows programs natively (`run` example: `hello.exe`, `winapi.exe`) | ✅ Works on Linux and on an Apple silicon Mac under Rosetta (CI) |
 | larp's own code (`larp-hle`, `larp-gpu`) off the Windows API | ❌ Not started (the next big step) |
 | A Metal renderer in place of D3D12 | ❌ Not started (the largest part) |
 
@@ -248,13 +248,13 @@ larp-native lacks (`user32.dll`, say) is refused up front with the list of what 
 
 The **Native port** workflow (`.github/workflows/native.yml`) runs all 87 tests on Linux (debug and
 release) and on an Apple silicon Mac as an x86-64 program under Rosetta, then runs
-`hello.exe` and `winapi.exe` on both. The first 42 pass on both; their first Mac runs found three things
-macOS does differently, all fixed (see [below](#-interesting-things-we-found-along-the-way)).
-The C runtime and kernel32 pass on Linux, including 30 back-to-back runs of the whole suite
-under load. On the Mac they are still waiting for their first run: for the last pushes GitHub
-had no Apple silicon runner free, so the Mac job was cancelled before its first step (a capacity
-shortage on GitHub's side, not a failed test). To run them on your own Mac (Rosetta installed:
-`softwareupdate --install-rosetta --agree-to-license`):
+`hello.exe` and `winapi.exe` on both. **All 87 pass on both**, and on the Mac both programs
+print exactly what they print on Linux. The first Mac runs of the bottom layers found three
+things macOS does differently, all fixed (see
+[below](#-interesting-things-we-found-along-the-way)); the C runtime and kernel32 then passed on
+their very first Mac run (`3e1e9bf`), single-threaded and in parallel. On Linux the whole suite
+also ran 30 times back to back without a failure. To run them on your own Mac (Rosetta
+installed: `softwareupdate --install-rosetta --agree-to-license`):
 
 ```bash
 rustup target add x86_64-apple-darwin
@@ -310,8 +310,12 @@ Rebuilding Windows one function at a time means meeting all its odd corners. A f
   same program the same way every time.
 - ⚡ **Rosetta's AVX depends on the macOS version.** Rosetta runs AVX and AVX2 from macOS 15 on,
   so `IsProcessorFeaturePresent` asks the CPU at run time instead of trusting a fixed list.
-- 🚦 **The Mac tests wait for a free Mac.** GitHub's Apple silicon runners were full for the last
-  pushes ("not acquired by Runner of type hosted"). That shows as a red ✗, but no test failed.
+- 🚦 **Sometimes the Mac tests wait for a free Mac.** GitHub's Apple silicon runners were full
+  for two pushes in a row ("not acquired by Runner of type hosted"), which shows as a red ✗ with
+  no test run at all. On the third push a Mac was free, and everything passed first time.
+- 🧩 **4 KiB pages on a 16 KiB Mac.** Apple silicon Macs use 16 KiB memory pages, but Windows
+  programs expect 4 KiB ones. The tests that protect one 4 KiB page at a time pass on the Mac,
+  so the x86-64 process Rosetta runs works at 4 KiB granularity.
 
 More of these, with the details and where they live in the code, are in
 **[HANDOFF.md](HANDOFF.md#-field-notes-interesting-things-found-along-the-way)**.

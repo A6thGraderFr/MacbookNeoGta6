@@ -2,7 +2,8 @@
 
 > Mac port by **[A6thGraderFr](https://github.com/A6thGraderFr)**. Everything is on `main`.
 > This file is for picking up where the work left off: what exists, what was checked, what
-> surprised us on the way, and what to do next. **Nothing here has run on a real Mac yet.**
+> surprised us on the way, and what to do next. **The game has not run on a Mac yet**; the
+> native runtime's tests and test programs now pass on one (a GitHub Apple silicon runner).
 
 **Contents:** [Read this first](#-read-this-first-9-december-2026) ·
 [Where everything stands](#-where-everything-stands) ·
@@ -37,20 +38,22 @@ the newest one is a big step:
 > programs that used nothing but the C runtime. Now it runs programs that use Windows itself:
 > **468 functions in about 6,500 lines of Rust**, 17 unit tests, and a new test program,
 > `winapi.exe`, that imports 64 of them and checks each one does what Windows does. With the
-> C runtime that makes **1,300 Windows functions and 87 tests**, all passing on Linux.
+> C runtime that makes **1,300 Windows functions and 87 tests**, all passing on Linux and on an
+> Apple silicon Mac under Rosetta.
 
-**The one open question for the native road is the Mac itself.** The first 42 tests have passed
-on an Apple silicon Mac under Rosetta since `7a467bd`. The C runtime and kernel32 have not run
-there yet, because GitHub had no Apple silicon runner free for the last pushes (the job is
-cancelled before its first step; no test fails). Re-running the job, or running
-`cargo test -p larp-native --target x86_64-apple-darwin` on any Apple silicon Mac, answers it.
+**And it works on a Mac.** The first 42 tests have passed on an Apple silicon Mac under Rosetta
+since `7a467bd`. The C runtime and kernel32 had to wait two pushes for a free GitHub Mac, then
+passed on their first run there (`3e1e9bf`): all 87 tests, single-threaded and in parallel, and
+`hello.exe` and `winapi.exe` printed exactly what they print on Linux. So the native road's open
+questions are now about size (porting larp itself, then the renderer), not about whether the
+approach holds up on the Mac.
 
 ## 🧭 Where everything stands
 
 | Road | What works | Ran on a Mac? | Next |
 |---|---|---|---|
 | 🍷 **Wine** (Mac kit) | `larp.exe` builds in release on every push; the kit packs; the launcher passes dry runs with both Wine paths | ❌ Not yet | Download the kit, run `Start on Mac.command --check-copies`, then the game; send back `logs/play-*.log` |
-| 🦀 **No Wine** (`crates/larp-native`) | Memory, executables, threads, exceptions, the C runtime, kernel32; `hello.exe` and `winapi.exe` run start to finish | ⚠️ The first 42 tests pass there; the rest wait for a free runner | Re-run the Mac job; then move `larp-hle` off the `windows` crate onto larp-native |
+| 🦀 **No Wine** (`crates/larp-native`) | Memory, executables, threads, exceptions, the C runtime, kernel32; `hello.exe` and `winapi.exe` run start to finish | ✅ All 87 tests and both programs pass under Rosetta (CI, `3e1e9bf`) | Move `larp-hle` off the `windows` crate onto larp-native |
 | 🪟 **Windows** | Behaves like upstream larp-amd (Mac changes stay off) | n/a | Nothing |
 
 ## 🦀 The native port, layer by layer
@@ -254,6 +257,11 @@ systems. These are the ones worth remembering, grouped by where they came from.
   arm64 runners may experience longer queue times"). The run shows red, but zero steps ran, so
   nothing failed. Re-run it from the Actions tab (or
   `gh api -X POST repos/A6thGraderFr/MacbookNeoGta6/actions/runs/<run id>/rerun-failed-jobs`).
+  On the third push (`3e1e9bf`) a runner was free and the job passed: 87 of 87.
+- **4 KiB pages on a 16 KiB Mac.** Apple silicon uses 16 KiB pages, and Windows code assumes
+  4 KiB. The `vm` tests that protect a single 4 KiB page, and `winapi.exe`'s read-only page that
+  faults into its `__except`, pass on the Mac, so the x86-64 process Rosetta runs works at 4 KiB
+  granularity.
 
 ## ✅ Next steps, by value
 
@@ -275,16 +283,14 @@ systems. These are the ones worth remembering, grouped by where they came from.
 
 **The native road (can be done here, without a Mac):**
 
-1. Get the Native port workflow's Mac job to run once (re-run until a runner takes it) and read
-   its result for the C runtime and kernel32.
-2. Wire sections into kernel32 (`CreateFileMapping`, `MapViewOfFile`, `UnmapViewOfFile`) over
+1. Wire sections into kernel32 (`CreateFileMapping`, `MapViewOfFile`, `UnmapViewOfFile`) over
    `section`, and `_beginthreadex` into the C runtime over `CreateThread`.
-3. Start moving `larp-hle` off the `windows` crate: its memory (`xmem`) onto `vm` and `section`,
+2. Start moving `larp-hle` off the `windows` crate: its memory (`xmem`) onto `vm` and `section`,
    its vectored handlers onto `exception::add_vectored_handler`, its threads, events and files onto
    the same code kernel32 now uses. This is what turns larp itself into a macOS program.
-4. Fill kernel32's gaps (completion ports, waitable timers, thread pools) in the order the game's
+3. Fill kernel32's gaps (completion ports, waitable timers, thread pools) in the order the game's
    own imports need them.
-5. The Metal renderer, last and largest: `larp-shader` already builds for macOS, and Apple's Metal
+4. The Metal renderer, last and largest: `larp-shader` already builds for macOS, and Apple's Metal
    Shader Converter can take its DXIL.
 
 ## 🍷 The Wine road in plain words
@@ -636,8 +642,9 @@ kernel32. Plain-words tour above ("kernel32 in plain words").
 - **Verified (Linux):** 87 tests (83 unit, 4 integration) pass in debug and release; 30 runs of the
   whole suite in a row and 45 runs of `winapi.exe` (30 release, 15 debug) without a failure;
   clippy is clean for Linux and `x86_64-apple-darwin` (`aarch64-apple-darwin` only shows the older
-  `set_image_protection` warning); the crate still checks for Windows. **Not yet run on a Mac**
-  (no GitHub runner; see the field notes).
+  `set_image_protection` warning); the crate still checks for Windows.
+- **Verified (Mac):** CI on an Apple silicon runner under Rosetta at `3e1e9bf`: 87 of 87 tests,
+  single-threaded and in parallel, and both programs with the same output as on Linux.
 
 ## Native macOS: what builds today (no Wine)
 Checked with `cargo check --target x86_64-apple-darwin` (clang standing in for Apple's C

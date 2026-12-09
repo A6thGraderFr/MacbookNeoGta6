@@ -16,9 +16,10 @@ copy-on-write (those views are now private copies); and Rust gives each thread a
 stack on most x86-64 Linux machines, which a debug build's fault handler overflows (threads
 that can fault now get 128 KiB of their own). **The 42 tests of those layers pass on both.**
 The C runtime (24 tests), running whole programs (4) and `kernel32` (17) bring the total to 87,
-all passing on Linux in debug and release. They have not run on a Mac yet: for the last pushes
-GitHub assigned no Apple silicon runner (a capacity shortage), so the Mac job was cancelled
-before its first step.
+all passing on Linux in debug and release, **and on the Mac**: after two pushes for which GitHub
+had no Apple silicon runner free, the C runtime and `kernel32` passed on their first Mac run
+(`3e1e9bf`), single-threaded and in parallel, and `hello.exe` and `winapi.exe` printed there
+exactly what they print on Linux.
 
 In numbers: **1,300 Windows functions** (832 in the C runtime, 468 in `kernel32`), about 22,000
 lines of Rust.
