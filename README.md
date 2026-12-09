@@ -30,6 +30,10 @@ affiliated with or endorsed by any game developer or publisher.
 
 Full guide, log reading and troubleshooting: **[docs/macos.md](docs/macos.md)**.
 
+Running with no Wine at all is being built: the Windows memory, executable loading, threads
+and exceptions larp needs now exist for macOS (`crates/larp-native`), but the game does not
+run that way yet. Plan and state: **[docs/native-macos.md](docs/native-macos.md)**.
+
 ## What this fork changes
 
 | Change | Why |

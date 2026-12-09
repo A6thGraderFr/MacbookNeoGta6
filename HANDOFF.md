@@ -1,7 +1,7 @@
 # Handoff: Mac port state (December 2026)
 
-Everything up to PR 6 is on `main`. The newest work (run without CrossOver, on the free Game
-Porting Toolkit build's Wine 7.7) is on `claude/intelligent-goodall-9g1pou`, not merged yet.
+Everything is on `main`, including the run without CrossOver (the free Game Porting Toolkit
+build's Wine 7.7) and the start of the native port (`crates/larp-native`, no Wine at all).
 Nothing here has run on a Mac yet.
 
 ## Status in plain words (9 December 2026)
@@ -12,9 +12,12 @@ Nothing here has run on a Mac yet.
   22.1.1 sources; only D3DMetal changes between toolkit versions), and larp needed Wine 9.0.
   larp now loads and maps memory on Wine 7.7 and 8.0; see "Done (no CrossOver)". Free Wine
   9+/11 builds (Gcenx's `wine-stable`) exist but ship no D3DMetal.
-- **"Natively" (no Wine at all) is not close:** see "Native macOS: what builds today". The
-  shader translator and file formats already build for macOS; the runtime (165k lines:
-  D3D12, Windows threads, exceptions, TLS) would have to be rewritten for Metal and macOS.
+- **Native (no Wine at all): started, far from running the game.** `crates/larp-native` now
+  provides the Windows platform's bottom layers on POSIX, tested with real code: Windows
+  memory and sections, a PE image mapper, TEBs and TLS at `gs`, and Windows exceptions from
+  signals (vectored handlers, the title's own `__try`/`__except`/`__finally`). What remains:
+  the title's C runtime imports, `larp-hle`/`larp-gpu` off the `windows` crate, and a Metal
+  back end in place of D3D12. Plan and state: [docs/native-macos.md](docs/native-macos.md).
 - **Where the code is:** all work is in `main`. PRs 1, 2, 4, 5 and 6 came from
   `claude/intelligent-goodall-9g1pou`, PR 3 from `claude/adoring-pasteur-wiqe0c`, and four
   commits went straight to `main` from that second branch.
@@ -216,6 +219,29 @@ Nothing here has run on a Mac yet.
     Dry-run here with stub macOS tools: Wine 7.7 path (stand-in copied), Wine 9.0 path
     (stand-in removed, D3DMetal copied from a fake dmg).
   - `run.rs`: the placeholder line is a `host note`, not a `host problem`.
+
+## Done (native port, layer 1: `crates/larp-native`)
+The Windows platform larp's runtime and the title's code stand on, rebuilt over POSIX, for an
+x86-64 macOS process (Rosetta runs it on Apple silicon). Linux x86-64 shares the code, so it is
+built and tested here; it compiles and assembles for `x86_64-apple-darwin` (checked from
+Linux). 38 tests, 0 failures in 400 runs (debug and release, parallel and one at a time).
+- `vm`: `VirtualAlloc`/`Free`/`Protect`/`Query` over `mmap`, guard pages, write watching,
+  placeholders, address requirements.
+- `section`: file mappings over `memfd`/`shm_open`, views into placeholders (`xmem`'s shape).
+- `image`: PE mapper (relocations, imports through a callback, protections, TLS template,
+  function tables). The exe takes TLS index 0, so the title's `gs:[0x58]` loads need no
+  patching (on Windows `larp-loader` rewrites them).
+- `teb`: TEB/PEB at `gs` (Linux `arch_prctl`; macOS the two TSD slots reserved for Windows
+  code at `gs:[0x30]`/`gs:[0x58]`, as Wine does), per-thread TLS, TLS callbacks, TLS slots,
+  title threads.
+- `exception`: signals become Windows exceptions dispatched on the faulting thread's stack
+  (outside the handler); vectored handlers, `RtlVirtualUnwind`, `__C_specific_handler`,
+  `RtlUnwindEx`, `RaiseException`, `RtlCaptureContext`/`RtlRestoreContext` (resumes without
+  touching the System V red zone, so larp's own code can be resumed by its vectored handlers).
+- Test exe: `crates/larp-native/tests/fixtures/title.c`, built freestanding by `build.sh`
+  there (clang + lld-link, no Windows SDK), checked in as `title.exe`.
+- Not done: the title's CRT imports (`ucrtbase`/`vcruntime` bind to the host's on Windows),
+  `larp-hle`/`larp-gpu` off the `windows` crate, Metal. See `docs/native-macos.md`.
 
 ## Native macOS: what builds today (no Wine)
 Checked with `cargo check --target x86_64-apple-darwin` (clang standing in for Apple's C
