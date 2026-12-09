@@ -617,7 +617,9 @@ fn a_thread_runs_at_the_qos_its_priority_asks_for() {
         // SAFETY: plain calls on the calling thread.
         let read = || unsafe { qos_class_self() };
         let mut seen = Vec::new();
-        for priority in [2, 0, -1, -2, 0x1_0000, 0x2_0000] {
+        // Background mode overrides the priority, and ending it gives the
+        // thread its own priority's class back (normal: user-initiated).
+        for priority in [2, 0, -1, -2, 0, 0x1_0000, 0x2_0000] {
             // SAFETY: as above.
             assert_eq!(unsafe { set(super::CURRENT_THREAD, priority) }, 1);
             // As numbers: the libc crate's enum has no `PartialEq`.
@@ -633,6 +635,7 @@ fn a_thread_runs_at_the_qos_its_priority_asks_for() {
             QOS_CLASS_USER_INITIATED,
             QOS_CLASS_UTILITY,
             QOS_CLASS_BACKGROUND,
+            QOS_CLASS_USER_INITIATED,
             QOS_CLASS_BACKGROUND,
             QOS_CLASS_USER_INITIATED
         ]
