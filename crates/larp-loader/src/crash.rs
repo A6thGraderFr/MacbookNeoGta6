@@ -98,7 +98,7 @@ fn title_output() -> String {
 
 /// Installs the handlers; call once before running title code.
 pub fn report_crashes() {
-    unsafe extern "system" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {
+    unsafe extern "win64" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {
         // SAFETY: the system passes the exception being dispatched.
         unsafe { report_unhandled(info) };
         EXCEPTION_CONTINUE_SEARCH
@@ -107,8 +107,8 @@ pub fn report_crashes() {
     // given; the title's own filter, once it sets one, takes the place of
     // ours and calls `report_unhandled` first.
     unsafe {
-        AddVectoredExceptionHandler(0, Some(handler));
-        SetUnhandledExceptionFilter(Some(filter));
+        AddVectoredExceptionHandler(0, Some(larp_core::callback!(handler)));
+        SetUnhandledExceptionFilter(Some(larp_core::callback!(filter)));
     }
     #[cfg(feature = "diagnostics")]
     crate::tls_watch::install();
@@ -346,7 +346,7 @@ unsafe fn sse4a(code: *const u8, xmm: &mut [M128A; 16]) -> Option<usize> {
     Some(len)
 }
 
-unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
+unsafe extern "win64" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
     // an instruction of the console's CPU this one lacks: emulated, the title goes on
     // SAFETY: the system passes valid exception pointers.
     if unsafe { (*(*info).ExceptionRecord).ExceptionCode } == EXCEPTION_ILLEGAL_INSTRUCTION {

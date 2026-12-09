@@ -12,7 +12,7 @@ mod hooks;
 mod inspect;
 mod mips;
 mod mods;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", larp_native))]
 mod nvprofile;
 mod pieces;
 mod run;
@@ -140,7 +140,7 @@ enum Command {
     ZipLogs,
     /// Inspect or set NVIDIA's shader heap (driver setting `0x001ABC0F`) to
     /// 1024 or 2048 MiB to prevent `0x887A0005` Device Lost crashes.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos", larp_native))]
     NvProfile {
         /// Set the shader heap to 1024 or 2048 MiB (requires Administrator).
         #[arg(long, value_name = "MB")]
@@ -167,6 +167,15 @@ enum Console {
 }
 
 fn main() -> Result<()> {
+    // The native macOS build: larp-native is the Windows under larp's code
+    // (the PEB, this thread's TEB), and title threads it starts are told to
+    // the title's DLLs as Windows' loader tells them.
+    #[cfg(not(windows))]
+    {
+        larp_win32::init();
+        let notify = larp_loader::thread_notification as *const () as usize;
+        larp_native::teb::register_dll_entry(notify, notify);
+    }
     larp_core::logging::init();
     larp_tracy::thread_name("larp-main");
     larp_tracy::wait_for_profiler();
@@ -231,7 +240,7 @@ fn main() -> Result<()> {
         }
         Command::Config => show_config(),
         Command::ZipLogs => ziplogs::run(),
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos", larp_native))]
         Command::NvProfile { mb, remove, exes } => {
             let own = std::env::current_exe()
                 .ok()

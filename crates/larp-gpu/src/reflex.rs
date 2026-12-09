@@ -117,9 +117,9 @@ enum Kind {
 struct Api {
     /// The host device (it lives as long as the process), as NVAPI takes it.
     device: usize,
-    set_sleep_mode: unsafe extern "C" fn(*mut c_void, *mut SleepMode) -> i32,
-    sleep: unsafe extern "C" fn(*mut c_void) -> i32,
-    marker: unsafe extern "C" fn(*mut c_void, *mut Marker) -> i32,
+    set_sleep_mode: unsafe extern "win64" fn(*mut c_void, *mut SleepMode) -> i32,
+    sleep: unsafe extern "win64" fn(*mut c_void) -> i32,
+    marker: unsafe extern "win64" fn(*mut c_void, *mut Marker) -> i32,
 }
 
 /// What the driver's low latency mode is asked to be.
@@ -239,7 +239,7 @@ fn load() -> Result<Api, String> {
         .ok_or("nvapi64.dll has no nvapi_QueryInterface")?;
     // SAFETY: NVAPI's one export, which takes a function's number and
     // returns the function or null.
-    let query: unsafe extern "C" fn(u32) -> *mut c_void = unsafe { std::mem::transmute(query) };
+    let query: unsafe extern "win64" fn(u32) -> *mut c_void = unsafe { std::mem::transmute(query) };
     let find = |id: u32, name: &str| {
         // SAFETY: as above.
         let f = unsafe { query(id) };
@@ -249,13 +249,13 @@ fn load() -> Result<Api, String> {
     // from NVAPI's header.
     let (initialize, set_sleep_mode, sleep, marker) = unsafe {
         (
-            std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(find(INITIALIZE, "NvAPI_Initialize")?),
-            std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *mut SleepMode) -> i32>(find(
+            std::mem::transmute::<*mut c_void, unsafe extern "win64" fn() -> i32>(find(INITIALIZE, "NvAPI_Initialize")?),
+            std::mem::transmute::<*mut c_void, unsafe extern "win64" fn(*mut c_void, *mut SleepMode) -> i32>(find(
                 SET_SLEEP_MODE,
                 "NvAPI_D3D_SetSleepMode",
             )?),
-            std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(find(SLEEP, "NvAPI_D3D_Sleep")?),
-            std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *mut Marker) -> i32>(find(
+            std::mem::transmute::<*mut c_void, unsafe extern "win64" fn(*mut c_void) -> i32>(find(SLEEP, "NvAPI_D3D_Sleep")?),
+            std::mem::transmute::<*mut c_void, unsafe extern "win64" fn(*mut c_void, *mut Marker) -> i32>(find(
                 SET_LATENCY_MARKER,
                 "NvAPI_D3D_SetLatencyMarker",
             )?),

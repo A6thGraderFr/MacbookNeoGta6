@@ -95,7 +95,7 @@ pub fn set_language(tag: Option<&str>) {
 
 #[cfg(windows)]
 fn system_languages() -> Vec<String> {
-    #[link(name = "kernel32")]
+    #[cfg_attr(windows, link(name = "kernel32"))]
     unsafe extern "system" {
         fn GetUserPreferredUILanguages(flags: u32, count: *mut u32, names: *mut u16, size: *mut u32) -> i32;
     }

@@ -31,7 +31,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::fs::OpenOptions;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
-use std::os::windows::fs::{FileExt, MetadataExt, OpenOptionsExt};
+use larp_core::os::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
 use std::sync::{Condvar, Mutex, OnceLock, RwLock};

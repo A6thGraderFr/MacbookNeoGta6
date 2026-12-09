@@ -170,7 +170,7 @@ fn install() {
     use windows_sys::Win32::System::Diagnostics::Debug::{
         AddVectoredExceptionHandler, EXCEPTION_CONTINUE_EXECUTION, EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS,
     };
-    unsafe extern "system" fn outside(info: *mut EXCEPTION_POINTERS) -> i32 {
+    unsafe extern "win64" fn outside(info: *mut EXCEPTION_POINTERS) -> i32 {
         // SAFETY: the system passes the exception being dispatched.
         let r = unsafe { &*(*info).ExceptionRecord };
         if r.ExceptionCode != EXCEPTION_ACCESS_VIOLATION as NTSTATUS || r.NumberParameters < 2 {
@@ -201,6 +201,6 @@ fn install() {
     // SAFETY: a handler that reads the record it is given and commits
     // memory of ours.
     ONCE.call_once(|| unsafe {
-        AddVectoredExceptionHandler(1, Some(outside));
+        AddVectoredExceptionHandler(1, Some(larp_core::callback!(outside)));
     });
 }

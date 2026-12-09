@@ -91,7 +91,7 @@ fn block() -> usize {
 
 /// Called by the thunk with the flag 0, before the function's first run:
 /// how many more runs follow it.
-extern "C" fn begin(entry: *const Entry) -> u32 {
+extern "win64" fn begin(entry: *const Entry) -> u32 {
     // SAFETY: an entry of `replay_install`, never freed.
     if unsafe { (*entry).dirty } != 0 {
         // Not a call under way in the sense of the others: what it calls
@@ -108,7 +108,7 @@ extern "C" fn begin(entry: *const Entry) -> u32 {
 
 /// Before each added run (`left` of them still to make, this one counted):
 /// the thread's bytes say it records for that slot.
-extern "C" fn pass(_entry: *const Entry, left: u32) {
+extern "win64" fn pass(_entry: *const Entry, left: u32) {
     let count = ADDED_COUNT.load(Ordering::Relaxed);
     let Some(slot) = count.checked_sub(left as usize) else { return };
     let block = block();
@@ -129,7 +129,7 @@ extern "C" fn pass(_entry: *const Entry, left: u32) {
 /// After the added runs, before the function runs as the title called it
 /// (last, so what it leaves in the calling thread's own state is what the
 /// title left there): the thread's two bytes as they were.
-extern "C" fn restore(_entry: *const Entry) {
+extern "win64" fn restore(_entry: *const Entry) {
     if !FAKED.replace(false) {
         return;
     }
@@ -141,7 +141,7 @@ extern "C" fn restore(_entry: *const Entry) {
     }
 }
 
-extern "C" fn end(entry: *const Entry) {
+extern "win64" fn end(entry: *const Entry) {
     // SAFETY: an entry of `replay_install`, never freed.
     let dirty = unsafe { (*entry).dirty };
     if dirty == 0 {
@@ -186,11 +186,10 @@ macro_rules! run {
 // title's calling convention.
 std::arch::global_asm!(
     concat!(
+        larp_core::asm_def!("larp_replay_thunk"),
+        larp_core::asm_seh!("proc larp_replay_thunk"),
+        larp_core::asm_label!("larp_replay_thunk"),
         "
-        .globl larp_replay_thunk
-        .def larp_replay_thunk; .scl 2; .type 32; .endef
-        .seh_proc larp_replay_thunk
-    larp_replay_thunk:
         mov rax, gs:[0x58]
         add rax, [rip + {tls_slot}]
         mov rax, [rax]
@@ -200,20 +199,34 @@ std::arch::global_asm!(
         jmp qword ptr [r11]
     2:
         push rbp
-        .seh_pushreg rbp
+        ",
+        larp_core::asm_seh!("pushreg rbp"),
+        "
         mov rbp, rsp
-        .seh_setframe rbp, 0
+        ",
+        larp_core::asm_seh!("setframe rbp, 0"),
+        "
         push rbx
-        .seh_pushreg rbx
+        ",
+        larp_core::asm_seh!("pushreg rbx"),
+        "
         push rsi
-        .seh_pushreg rsi
+        ",
+        larp_core::asm_seh!("pushreg rsi"),
+        "
         push rdi
-        .seh_pushreg rdi
+        ",
+        larp_core::asm_seh!("pushreg rdi"),
+        "
         push r12
-        .seh_pushreg r12
+        ",
+        larp_core::asm_seh!("pushreg r12"),
+        "
         sub rsp, 0x100
-        .seh_stackalloc 0x100
-        .seh_endprologue
+        ",
+        larp_core::asm_seh!("stackalloc 0x100"),
+        larp_core::asm_seh!("endprologue"),
+        "
         mov [rsp + 0x80], rcx
         mov [rsp + 0x88], rdx
         mov [rsp + 0x90], r8
@@ -257,8 +270,8 @@ std::arch::global_asm!(
         pop rbx
         pop rbp
         ret
-        .seh_endproc
-        "
+        ",
+        larp_core::asm_seh!("endproc"),
     ),
     tls_slot = sym TLS_SLOT,
     flag_at = sym FLAG_AT,
@@ -268,7 +281,7 @@ std::arch::global_asm!(
     end = sym end,
 );
 
-unsafe extern "C" {
+unsafe extern "win64" {
     fn larp_replay_thunk();
 }
 

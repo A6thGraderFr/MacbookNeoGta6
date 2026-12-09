@@ -8,6 +8,21 @@
 
 /// `len` bytes of `file` from its start, mapped read-only until the process
 /// ends (or [`unmap`]); none for an empty file or where the system refuses.
+#[cfg(not(windows))]
+pub(crate) fn read_only(file: &std::fs::File, len: u64) -> Option<&'static [u8]> {
+    use std::os::fd::AsRawFd;
+    let len = usize::try_from(len).ok().filter(|&len| len > 0)?;
+    // SAFETY: a file of ours opened for reading; a shared read-only view of
+    // its first `len` bytes, which stays after the file is closed.
+    let view =
+        unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_SHARED, file.as_raw_fd(), 0) };
+    // SAFETY: `len` readable bytes, mapped until [`unmap`].
+    (view != libc::MAP_FAILED).then(|| unsafe { std::slice::from_raw_parts(view.cast::<u8>().cast_const(), len) })
+}
+
+/// `len` bytes of `file` from its start, mapped read-only until the process
+/// ends (or [`unmap`]); none for an empty file or where the system refuses.
+#[cfg(windows)]
 pub(crate) fn read_only(file: &std::fs::File, len: u64) -> Option<&'static [u8]> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::CloseHandle;
@@ -31,6 +46,14 @@ pub(crate) fn read_only(file: &std::fs::File, len: u64) -> Option<&'static [u8]>
 }
 
 /// Unmaps a view of [`read_only`] that nothing holds.
+#[cfg(not(windows))]
+pub(crate) fn unmap(view: &'static [u8]) {
+    // SAFETY: a view of ours, held by no one.
+    unsafe { libc::munmap(view.as_ptr().cast_mut().cast(), view.len()) };
+}
+
+/// Unmaps a view of [`read_only`] that nothing holds.
+#[cfg(windows)]
 pub(crate) fn unmap(view: &'static [u8]) {
     use windows_sys::Win32::System::Memory::{MEMORY_MAPPED_VIEW_ADDRESS, UnmapViewOfFile};
     // SAFETY: a view of ours, held by no one.
@@ -79,6 +102,20 @@ const ALIGN: usize = 16;
 impl Arena {
     /// A new file `<stem>-<process id>.bin` in `dir`, after removing the
     /// files of that stem earlier runs left there.
+    #[cfg(not(windows))]
+    pub(crate) fn open(dir: &std::path::Path, stem: &str) -> std::io::Result<Self> {
+        std::fs::create_dir_all(dir)?;
+        let path = dir.join(format!("{stem}-{}.bin", std::process::id()));
+        let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&path)?;
+        // Removed at once: the open file (and its mappings) stays until the
+        // process ends, a crash included, as with Windows' delete-on-close.
+        let _ = std::fs::remove_file(&path);
+        Ok(Arena { file, chunk: None, mapped: 0 })
+    }
+
+    /// A new file `<stem>-<process id>.bin` in `dir`, after removing the
+    /// files of that stem earlier runs left there.
+    #[cfg(windows)]
     pub(crate) fn open(dir: &std::path::Path, stem: &str) -> std::io::Result<Self> {
         use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
@@ -139,6 +176,34 @@ impl Arena {
     /// A new chunk of `size` bytes (a multiple of 64 KiB, so each view
     /// starts on the allocation grid) at the file's end, mapped for
     /// writing; the file grows to its end.
+    #[cfg(not(windows))]
+    fn map_chunk(&mut self, size: usize) -> Option<usize> {
+        use std::os::fd::AsRawFd;
+        let end = self.mapped.checked_add(size as u64).filter(|&end| end <= ARENA_MOST)?;
+        self.file.set_len(end).ok()?;
+        // SAFETY: a file of ours open for writing, now `end` bytes long; a
+        // shared view of its last `size` bytes, kept until the process ends.
+        let view = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                size,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                self.file.as_raw_fd(),
+                self.mapped as libc::off_t,
+            )
+        };
+        if view == libc::MAP_FAILED {
+            return None;
+        }
+        self.mapped = end;
+        Some(view as usize)
+    }
+
+    /// A new chunk of `size` bytes (a multiple of 64 KiB, so each view
+    /// starts on the allocation grid) at the file's end, mapped for
+    /// writing; the file grows to its end.
+    #[cfg(windows)]
     fn map_chunk(&mut self, size: usize) -> Option<usize> {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::Foundation::CloseHandle;
@@ -177,7 +242,14 @@ impl Arena {
 /// # Safety
 /// `at..at + len` lies in a live view.
 unsafe fn flush(at: usize, len: usize) {
+    #[cfg(not(windows))]
+    if len > 0 {
+        // SAFETY: the caller's; `at` is a chunk's start, page-aligned.
+        unsafe { libc::msync(at as *mut libc::c_void, len, libc::MS_ASYNC) };
+    }
+    #[cfg(windows)]
     use windows_sys::Win32::System::Memory::FlushViewOfFile;
+    #[cfg(windows)]
     if len > 0 {
         // SAFETY: the caller's.
         unsafe { FlushViewOfFile(at as *const std::ffi::c_void, len) };

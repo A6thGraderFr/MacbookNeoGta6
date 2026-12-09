@@ -16,9 +16,9 @@ pub fn mfg_loaded() -> bool {
     MFG_LOADED.load(Ordering::Relaxed)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", larp_native))]
 fn load_library(path: &Path) -> Result<(), u32> {
-    use std::os::windows::ffi::OsStrExt;
+    use larp_core::os::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::GetLastError;
     use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
 
@@ -32,7 +32,7 @@ fn load_library(path: &Path) -> Result<(), u32> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos", larp_native)))]
 fn load_library(_path: &Path) -> Result<(), u32> {
     Err(0)
 }

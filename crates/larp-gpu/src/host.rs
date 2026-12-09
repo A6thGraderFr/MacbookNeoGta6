@@ -748,7 +748,7 @@ mod host_ram_floor_tests {
 /// with one is held by its owner alone: no descriptor slot keeps it
 /// (`HostHeap::kept`) and no list (`HostList::keep`).
 pub(crate) fn references(object: &impl Interface) -> u32 {
-    type Method = unsafe extern "system" fn(*mut std::ffi::c_void) -> u32;
+    type Method = unsafe extern "win64" fn(*mut std::ffi::c_void) -> u32;
     let raw = object.as_raw();
     // SAFETY: a live COM object, whose first three methods are those of
     // `IUnknown` (query, add a reference, release one); the pair leaves the
@@ -855,9 +855,9 @@ struct Gone {
 
 #[repr(C)]
 struct GoneMethods {
-    query: unsafe extern "system" fn(*mut std::ffi::c_void, *const windows::core::GUID, *mut *mut std::ffi::c_void) -> windows::core::HRESULT,
-    add_ref: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32,
-    release: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32,
+    query: unsafe extern "win64" fn(*mut std::ffi::c_void, *const windows::core::GUID, *mut *mut std::ffi::c_void) -> windows::core::HRESULT,
+    add_ref: unsafe extern "win64" fn(*mut std::ffi::c_void) -> u32,
+    release: unsafe extern "win64" fn(*mut std::ffi::c_void) -> u32,
 }
 
 /// The key of [`Gone`] in an object's private data.
@@ -892,7 +892,7 @@ impl Gone {
         }
     }
 
-    unsafe extern "system" fn query(
+    unsafe extern "win64" fn query(
         this: *mut std::ffi::c_void,
         iid: *const windows::core::GUID,
         out: *mut *mut std::ffi::c_void,
@@ -912,12 +912,12 @@ impl Gone {
         windows::Win32::Foundation::E_NOINTERFACE
     }
 
-    unsafe extern "system" fn add_ref(this: *mut std::ffi::c_void) -> u32 {
+    unsafe extern "win64" fn add_ref(this: *mut std::ffi::c_void) -> u32 {
         // SAFETY: a live `Gone`.
         unsafe { &*this.cast::<Gone>() }.refs.fetch_add(1, Ordering::Relaxed) + 1
     }
 
-    unsafe extern "system" fn release(this: *mut std::ffi::c_void) -> u32 {
+    unsafe extern "win64" fn release(this: *mut std::ffi::c_void) -> u32 {
         // SAFETY: a live `Gone`.
         let left = unsafe { &*this.cast::<Gone>() }.refs.fetch_sub(1, Ordering::AcqRel) - 1;
         if left == 0 {
@@ -12802,7 +12802,8 @@ fn read_to(src: *const u8, dst: *mut u8, len: usize, in_place: bool) -> bool {
     ) != 0
 }
 
-#[link(name = "ntdll", kind = "raw-dylib")]
+// Off Windows (the native macOS build) a plain symbol, which the Win32 shim provides.
+#[cfg_attr(windows, link(name = "ntdll", kind = "raw-dylib"))]
 unsafe extern "system" {
     /// The kernel's write into a process's memory, `(process, address,
     /// bytes, length, written out)`: an NTSTATUS, negative when a page of
@@ -13886,7 +13887,7 @@ impl Host {
             // (e.g., 3840x2160 on a 2560x1440@240Hz DSC display) to prevent No Signal on Alt+Enter.
             let oversized = {
                 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
-                #[link(name = "user32")]
+                #[cfg_attr(windows, link(name = "user32"))]
                 unsafe extern "system" {
                     fn SetThreadDpiAwarenessContext(context: isize) -> isize;
                 }
@@ -14009,7 +14010,7 @@ impl Host {
 /// A visible top-level window of this process: the one the title made, if
 /// it made one.
 fn title_window() -> Option<HWND> {
-    extern "system" fn visit(hwnd: HWND, found: LPARAM) -> windows::core::BOOL {
+    extern "win64" fn visit(hwnd: HWND, found: LPARAM) -> windows::core::BOOL {
         let mut process = 0;
         // SAFETY: a window handle from the enumeration; `found` is ours.
         unsafe {
@@ -14025,7 +14026,7 @@ fn title_window() -> Option<HWND> {
     }
     let mut found: Option<HWND> = None;
     // SAFETY: the callback only writes `found`, which outlives the call.
-    let _ = unsafe { EnumWindows(Some(visit), LPARAM(&raw mut found as isize)) };
+    let _ = unsafe { EnumWindows(Some(larp_core::callback!(visit)), LPARAM(&raw mut found as isize)) };
     found
 }
 
@@ -14057,11 +14058,11 @@ pub(crate) fn shown_dpi() -> Option<(u32, u32)> {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
     use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
-    #[link(name = "user32")]
+    #[cfg_attr(windows, link(name = "user32"))]
     unsafe extern "system" {
         fn SetThreadDpiAwarenessContext(context: isize) -> isize;
     }
-    #[link(name = "shcore")]
+    #[cfg_attr(windows, link(name = "shcore"))]
     unsafe extern "system" {
         fn GetDpiForMonitor(monitor: *mut std::ffi::c_void, kind: u32, x: *mut u32, y: *mut u32) -> i32;
     }
@@ -14868,7 +14869,7 @@ fn window(width: u32, height: u32) -> windows::core::Result<HWND> {
     Ok(HWND(hwnd as *mut _))
 }
 
-extern "system" fn window_proc(
+extern "win64" fn window_proc(
     hwnd: HWND,
     message: u32,
     wparam: WPARAM,
@@ -15095,7 +15096,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
         let instance = GetModuleHandleW(None)?;
         let class = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
-            lpfnWndProc: Some(window_proc),
+            lpfnWndProc: Some(larp_core::callback!(window_proc)),
             hInstance: instance.into(),
             lpszClassName: CLASS,
             hCursor: LoadCursorW(None, IDC_ARROW)?,

@@ -255,7 +255,7 @@ fn lock_audio_pages(ptr: *mut u8, size: usize) -> bool {
         tracing::warn!(size, held, "audio heap block not locked: 1 GiB cap");
         return false;
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos", larp_native))]
     {
         use windows_sys::Win32::System::Memory::VirtualLock;
         use windows_sys::Win32::System::Threading::{
@@ -288,7 +288,7 @@ fn lock_audio_pages(ptr: *mut u8, size: usize) -> bool {
         }
         ok
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos", larp_native)))]
     {
         let _ = ptr;
         false
@@ -296,14 +296,14 @@ fn lock_audio_pages(ptr: *mut u8, size: usize) -> bool {
 }
 
 fn unlock_audio_pages(ptr: *mut u8, size: usize) {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos", larp_native))]
     {
         use windows_sys::Win32::System::Memory::VirtualUnlock;
         // SAFETY: a block `lock_audio_pages` held with VirtualLock.
         unsafe { VirtualUnlock(ptr.cast(), size) };
         AUDIO_LOCKED.fetch_sub(size, std::sync::atomic::Ordering::Relaxed);
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos", larp_native)))]
     {
         let _ = (ptr, size);
     }
@@ -314,7 +314,7 @@ fn unlock_audio_pages(ptr: *mut u8, size: usize) {
 /// decide whether the call is valid.
 // shortcut: the cached and non-cached sizes are not enforced as limits;
 // enforce them if a title relies on running out.
-pub extern "system" fn ApuCreateHeap(cached: u32, non_cached: u32) -> HRESULT {
+pub extern "win64" fn ApuCreateHeap(cached: u32, non_cached: u32) -> HRESULT {
     const ALREADY_ALLOCATED: HRESULT = 0x8ACA_0001_u32 as i32;
     if cached == 0 {
         return E_INVALIDARG;
@@ -330,7 +330,7 @@ pub extern "system" fn ApuCreateHeap(cached: u32, non_cached: u32) -> HRESULT {
 }
 
 /// The host address of a device address, null outside the heap.
-pub extern "system" fn ApuMapApuAddress(apu: u32) -> *mut c_void {
+pub extern "win64" fn ApuMapApuAddress(apu: u32) -> *mut c_void {
     heap_unmap(apu).map_or(std::ptr::null_mut(), |p| p.cast())
 }
 
@@ -370,7 +370,7 @@ fn heap_bytes<'a>(apu: u32, len: usize) -> Option<&'a mut [u8]> {
         .then(|| unsafe { std::slice::from_raw_parts_mut((host + offset) as *mut u8, len) })
 }
 
-pub extern "system" fn ApuAlloc(
+pub extern "win64" fn ApuAlloc(
     out: *mut *mut c_void,
     apu: *mut u32,
     size: u32,
@@ -415,7 +415,7 @@ pub struct ApuHeapState {
 /// allocation), lost what blocks were rounded up by.
 // shortcut: blocks are separate host allocations, so the free space is one
 // block, as large as all of it.
-pub extern "system" fn ApuHeapGetState(state: *mut ApuHeapState, flags: u32) -> HRESULT {
+pub extern "win64" fn ApuHeapGetState(state: *mut ApuHeapState, flags: u32) -> HRESULT {
     const NOT_ALLOCATED: HRESULT = 0x8ACA_0002_u32 as i32;
     let non_cached = match flags {
         1 => false,
@@ -444,15 +444,15 @@ pub extern "system" fn ApuHeapGetState(state: *mut ApuHeapState, flags: u32) -> 
     S_OK
 }
 
-pub extern "system" fn ApuFree(ptr: *mut c_void) {
+pub extern "win64" fn ApuFree(ptr: *mut c_void) {
     heap_free(ptr.cast());
 }
 
-pub extern "system" fn ApuMapVirtualAddress(ptr: *const c_void) -> u32 {
+pub extern "win64" fn ApuMapVirtualAddress(ptr: *const c_void) -> u32 {
     heap_map(ptr as usize)
 }
 
-pub extern "system" fn ApuIsVirtualAddressValid(ptr: *const c_void, align: u32) -> bool {
+pub extern "win64" fn ApuIsVirtualAddressValid(ptr: *const c_void, align: u32) -> bool {
     let apu = heap_map(ptr as usize);
     apu != 0 && (align == 0 || apu.is_multiple_of(align))
 }
@@ -474,7 +474,7 @@ const CONTEXT_BYTES: [usize; 6] = [32, 256, 256, 16, 64, 256];
 
 static CONTEXTS: Mutex<Option<[usize; 6]>> = Mutex::new(None);
 
-pub extern "system" fn AcpHalAllocateShapeContexts(contexts: *mut ShapeContexts) -> HRESULT {
+pub extern "win64" fn AcpHalAllocateShapeContexts(contexts: *mut ShapeContexts) -> HRESULT {
     if contexts.is_null() {
         return E_INVALIDARG;
     }
@@ -513,7 +513,7 @@ pub extern "system" fn AcpHalAllocateShapeContexts(contexts: *mut ShapeContexts)
     S_OK
 }
 
-pub extern "system" fn AcpHalReleaseShapeContexts() -> HRESULT {
+pub extern "win64" fn AcpHalReleaseShapeContexts() -> HRESULT {
     match lock(&CONTEXTS).take() {
         Some(arrays) => {
             *XMA.write().unwrap_or_else(|e| e.into_inner()) = Xma::EMPTY;
@@ -1193,7 +1193,7 @@ fn wake_decoder() {
             std::thread::Builder::new()
                 .name("larp XMA decoder".into())
                 .spawn(move || {
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "macos", larp_native))]
                     if priority != 0 {
                         use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
                         // SAFETY: this thread's own priority.
@@ -1308,7 +1308,7 @@ pub struct Acp {
 }
 
 /// Past the methods we know: a newer title's.
-extern "system" fn beyond<const SLOT: usize>(_: *mut Acp) -> HRESULT {
+extern "win64" fn beyond<const SLOT: usize>(_: *mut Acp) -> HRESULT {
     tracing::warn!(
         slot = format_args!("{SLOT:#x}"),
         "audio coprocessor method not implemented"
@@ -1318,15 +1318,15 @@ extern "system" fn beyond<const SLOT: usize>(_: *mut Acp) -> HRESULT {
 
 #[repr(C)]
 struct AcpMethods {
-    connect: extern "system" fn(*mut Acp, u32, u32) -> HRESULT,
-    disconnect: extern "system" fn(*mut Acp) -> HRESULT,
-    submit: extern "system" fn(*mut Acp, u32, u64, u32, *const c_void, u32) -> HRESULT,
-    pop_message: extern "system" fn(*mut Acp, *mut Message) -> bool,
-    message_count: extern "system" fn(*mut Acp) -> u32,
-    release: extern "system" fn(*mut Acp),
+    connect: extern "win64" fn(*mut Acp, u32, u32) -> HRESULT,
+    disconnect: extern "win64" fn(*mut Acp) -> HRESULT,
+    submit: extern "win64" fn(*mut Acp, u32, u64, u32, *const c_void, u32) -> HRESULT,
+    pop_message: extern "win64" fn(*mut Acp, *mut Message) -> bool,
+    message_count: extern "win64" fn(*mut Acp) -> u32,
+    release: extern "win64" fn(*mut Acp),
     /// So that a method a newer title adds logs instead of jumping into
     /// whatever follows the table.
-    spare: [extern "system" fn(*mut Acp) -> HRESULT; 8],
+    spare: [extern "win64" fn(*mut Acp) -> HRESULT; 8],
 }
 
 static ACP_METHODS: AcpMethods = AcpMethods {
@@ -1354,7 +1354,7 @@ fn state(this: *mut Acp) -> MutexGuard<'static, State> {
     lock(unsafe { &(*this).state })
 }
 
-extern "system" fn connect(this: *mut Acp, commands: u32, messages: u32) -> HRESULT {
+extern "win64" fn connect(this: *mut Acp, commands: u32, messages: u32) -> HRESULT {
     if commands == 0 {
         return E_INVALIDARG;
     }
@@ -1364,7 +1364,7 @@ extern "system" fn connect(this: *mut Acp, commands: u32, messages: u32) -> HRES
     S_OK
 }
 
-extern "system" fn disconnect(this: *mut Acp) -> HRESULT {
+extern "win64" fn disconnect(this: *mut Acp) -> HRESULT {
     let mut state = state(this);
     if !state.connected {
         return E_FAIL;
@@ -1377,7 +1377,7 @@ extern "system" fn disconnect(this: *mut Acp) -> HRESULT {
 /// Done at once: message registrations take effect, a flowgraph completes
 /// unprocessed, a command with an id is acknowledged, and its notification
 /// word is set.
-extern "system" fn submit(
+extern "win64" fn submit(
     this: *mut Acp,
     command: u32,
     id: u64,
@@ -1424,7 +1424,7 @@ extern "system" fn submit(
     S_OK
 }
 
-extern "system" fn pop_message(this: *mut Acp, out: *mut Message) -> bool {
+extern "win64" fn pop_message(this: *mut Acp, out: *mut Message) -> bool {
     let Some(message) = state(this).messages.pop_front() else {
         return false;
     };
@@ -1435,16 +1435,16 @@ extern "system" fn pop_message(this: *mut Acp, out: *mut Message) -> bool {
     true
 }
 
-extern "system" fn message_count(this: *mut Acp) -> u32 {
+extern "win64" fn message_count(this: *mut Acp) -> u32 {
     state(this).messages.len() as u32
 }
 
-extern "system" fn release(this: *mut Acp) {
+extern "win64" fn release(this: *mut Acp) {
     // SAFETY: made by `AcpHalCreate` with `Box::into_raw`; released once.
     drop(unsafe { Box::from_raw(this) });
 }
 
-pub extern "system" fn AcpHalCreate(out: *mut *mut Acp) -> HRESULT {
+pub extern "win64" fn AcpHalCreate(out: *mut *mut Acp) -> HRESULT {
     if out.is_null() {
         return E_INVALIDARG;
     }
@@ -1519,7 +1519,7 @@ mod tests {
             assert!(!entry.is_null(), "entry {index}");
             assert!(!seen.contains(&entry), "entry {index} repeats");
             seen.push(entry);
-            type Spare = extern "system" fn(*mut Acp) -> HRESULT;
+            type Spare = extern "win64" fn(*mut Acp) -> HRESULT;
             // SAFETY: a spare entry, which takes the object and returns a result.
             let spare: Spare = unsafe { std::mem::transmute(entry) };
             assert_eq!(

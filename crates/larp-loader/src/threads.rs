@@ -32,7 +32,10 @@ fn images() -> std::sync::MutexGuard<'static, Vec<Mapped>> {
 
 pub(crate) fn mapped(image: &LoadedImage) {
     // SAFETY: reads our own static, so the linker keeps it (and its section).
-    unsafe { std::ptr::from_ref(&ON_THREAD).read_volatile() };
+    #[cfg(windows)]
+    unsafe {
+        std::ptr::from_ref(&ON_THREAD).read_volatile()
+    };
     let image = Arc::new(image.clone());
     let mut images = images();
     images.retain(|m| m.image.base() != image.base());
@@ -233,11 +236,24 @@ pub fn disable_thread_calls(base: usize) -> Option<bool> {
 /// Windows calls every pointer between the CRT's markers `.CRT$XLA` and
 /// `.CRT$XLZ`; `XLAV` sorts ahead of the usual `XLB`, so ours runs before
 /// any other callback linked into the exe.
+#[cfg(windows)]
 #[used]
 #[unsafe(link_section = ".CRT$XLAV")]
-static ON_THREAD: unsafe extern "system" fn(*mut c_void, u32, *mut c_void) = on_thread;
+static ON_THREAD: unsafe extern "win64" fn(*mut c_void, u32, *mut c_void) = on_thread;
 
-unsafe extern "system" fn on_thread(_: *mut c_void, reason: u32, _: *mut c_void) {
+/// The native macOS build has no PE image of its own to carry a TLS
+/// callback: larp registers this with larp-native's DLL thread
+/// notifications instead (Windows' calling convention, as a `DllMain`).
+///
+/// # Safety
+/// As a TLS callback: called by the thread starting or ending.
+#[cfg(not(windows))]
+pub unsafe extern "win64" fn thread_notification(module: *mut c_void, reason: u32, reserved: *mut c_void) {
+    // SAFETY: the caller's.
+    unsafe { on_thread(module, reason, reserved) }
+}
+
+unsafe extern "win64" fn on_thread(_: *mut c_void, reason: u32, _: *mut c_void) {
     if reason != DLL_THREAD_ATTACH && reason != DLL_THREAD_DETACH {
         return;
     }
@@ -257,6 +273,7 @@ unsafe extern "system" fn on_thread(_: *mut c_void, reason: u32, _: *mut c_void)
     // process if their per-thread state was touched first (the current
     // thread's id, which our logging asks for when title code calls us).
     // That state is put back as the thread started.
+    #[cfg(windows)]
     let saved = (reason == DLL_THREAD_ATTACH && started_by_rust()).then(OwnTls::save);
     // Ahead of the title's notices, which may write the watched words.
     #[cfg(feature = "diagnostics")]
@@ -273,19 +290,23 @@ unsafe extern "system" fn on_thread(_: *mut c_void, reason: u32, _: *mut c_void)
     } else {
         notify.iter().rev().for_each(notify_one);
     }
+    #[cfg(windows)]
     if let Some(saved) = saved {
         saved.restore();
     }
 }
 
 /// Our own image's static TLS block on this thread (Rust's std keeps its
-/// per-thread state there), as copied before title code ran.
+/// per-thread state there), as copied before title code ran. (On macOS
+/// Rust's thread-locals are the system's, out of the title's reach.)
+#[cfg(windows)]
 struct OwnTls {
     block: *mut u8,
     saved: Vec<u8>,
 }
 
 /// The TLS directory the linker emits for our image (the CRT's symbol).
+#[cfg(windows)]
 #[repr(C)]
 struct TlsDirectory {
     start: usize,
@@ -296,10 +317,12 @@ struct TlsDirectory {
     characteristics: u32,
 }
 
+#[cfg(windows)]
 unsafe extern "C" {
     static _tls_used: TlsDirectory;
 }
 
+#[cfg(windows)]
 impl OwnTls {
     fn save() -> OwnTls {
         let array: *const *mut u8;
@@ -326,6 +349,7 @@ impl OwnTls {
 /// Whether Rust's std started this thread (its start routine is in our
 /// exe): the title's main thread and our runtime's workers, which run
 /// title callbacks.
+#[cfg(windows)]
 fn started_by_rust() -> bool {
     // SAFETY: the calling thread's pseudo handle.
     starts_in(unsafe { windows_sys::Win32::System::Threading::GetCurrentThread() }, c"")

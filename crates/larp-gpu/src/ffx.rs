@@ -236,11 +236,11 @@ pub struct ProviderVersion {
 }
 
 pub type Context = *mut c_void;
-type Create = unsafe extern "C" fn(*mut Context, *mut Header, *const c_void) -> u32;
-type Destroy = unsafe extern "C" fn(*mut Context, *const c_void) -> u32;
-type Configure = unsafe extern "C" fn(*mut Context, *const Header) -> u32;
-type Query = unsafe extern "C" fn(*mut Context, *mut Header) -> u32;
-type Dispatch = unsafe extern "C" fn(*mut Context, *const Header) -> u32;
+type Create = unsafe extern "win64" fn(*mut Context, *mut Header, *const c_void) -> u32;
+type Destroy = unsafe extern "win64" fn(*mut Context, *const c_void) -> u32;
+type Configure = unsafe extern "win64" fn(*mut Context, *const Header) -> u32;
+type Query = unsafe extern "win64" fn(*mut Context, *mut Header) -> u32;
+type Dispatch = unsafe extern "win64" fn(*mut Context, *const Header) -> u32;
 
 /// The runtime's five calls. A context is not thread-safe
 /// (`frame-interpolation-api.md`, "Thread safety"): each is used under a

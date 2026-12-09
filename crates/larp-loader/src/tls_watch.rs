@@ -256,7 +256,7 @@ pub(crate) fn arm_this_thread() {
     }
 }
 
-unsafe extern "system" fn on_exception(info: *mut EXCEPTION_POINTERS) -> i32 {
+unsafe extern "win64" fn on_exception(info: *mut EXCEPTION_POINTERS) -> i32 {
     // SAFETY: the system passes valid exception pointers.
     let (record, context) = unsafe { (&*(*info).ExceptionRecord, &mut *(*info).ContextRecord) };
     if record.ExceptionCode != EXCEPTION_SINGLE_STEP {

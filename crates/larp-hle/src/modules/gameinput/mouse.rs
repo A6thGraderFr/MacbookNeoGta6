@@ -329,7 +329,7 @@ pub fn mouse_captured() -> bool {
     CAPTURED.load(Ordering::Relaxed)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", larp_native))]
 pub fn register_raw_mouse(hwnd: windows_sys::Win32::Foundation::HWND) {
     use windows_sys::Win32::UI::Input::{RAWINPUTDEVICE, RegisterRawInputDevices};
     if !mnk_enabled() || REGISTERED.swap(true, Ordering::Relaxed) {
@@ -350,7 +350,7 @@ pub fn register_raw_mouse(hwnd: windows_sys::Win32::Foundation::HWND) {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", larp_native))]
 pub fn set_capture(hwnd: windows_sys::Win32::Foundation::HWND, capture: bool) {
     use windows_sys::Win32::Foundation::RECT;
     use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
@@ -389,7 +389,7 @@ pub fn set_capture(hwnd: windows_sys::Win32::Foundation::HWND, capture: bool) {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", larp_native))]
 pub fn handle_window_message(
     hwnd: windows_sys::Win32::Foundation::HWND,
     message: u32,

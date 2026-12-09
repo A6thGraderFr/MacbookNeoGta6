@@ -33,7 +33,7 @@
 //! Windows only; on other targets the module is empty (the caller is the
 //! Windows-only title hook in `apps/larp`).
 
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "macos", larp_native))]
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
@@ -72,8 +72,8 @@ impl ApiDataV1 {
 struct Vtbl {
     _query: usize,
     _add_ref: usize,
-    release: unsafe extern "system" fn(this: *mut c_void) -> u32,
-    update: unsafe extern "system" fn(this: *mut c_void, data: *mut c_void) -> HRESULT,
+    release: unsafe extern "win64" fn(this: *mut c_void) -> u32,
+    update: unsafe extern "win64" fn(this: *mut c_void, data: *mut c_void) -> HRESULT,
 }
 
 struct Api(*mut c_void);
@@ -184,7 +184,7 @@ fn api(make: bool) -> Option<&'static Api> {
 fn create(device: &windows::Win32::Graphics::Direct3D12::ID3D12Device) -> Result<Api, String> {
     use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
     use windows::core::s;
-    type Create = unsafe extern "system" fn(
+    type Create = unsafe extern "win64" fn(
         outer: *mut c_void,
         riid: *const GUID,
         out: *mut *mut c_void,

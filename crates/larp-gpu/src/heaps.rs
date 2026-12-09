@@ -277,9 +277,9 @@ struct Piece {
 
 #[repr(C)]
 struct Methods {
-    query: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
-    add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
-    release: unsafe extern "system" fn(*mut c_void) -> u32,
+    query: unsafe extern "win64" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
+    add_ref: unsafe extern "win64" fn(*mut c_void) -> u32,
+    release: unsafe extern "win64" fn(*mut c_void) -> u32,
 }
 
 static METHODS: Methods = Methods { query: Piece::query, add_ref: Piece::add_ref, release: Piece::release };
@@ -288,7 +288,7 @@ static METHODS: Methods = Methods { query: Piece::query, add_ref: Piece::add_ref
 const KEY: GUID = GUID::from_u128(0x8f3a_2c51_6d0b_4e7a_9c14_5b2e_71d8_a6f3);
 
 impl Piece {
-    unsafe extern "system" fn query(this: *mut c_void, iid: *const GUID, out: *mut *mut c_void) -> HRESULT {
+    unsafe extern "win64" fn query(this: *mut c_void, iid: *const GUID, out: *mut *mut c_void) -> HRESULT {
         if out.is_null() {
             return windows::Win32::Foundation::E_POINTER;
         }
@@ -304,12 +304,12 @@ impl Piece {
         windows::Win32::Foundation::E_NOINTERFACE
     }
 
-    unsafe extern "system" fn add_ref(this: *mut c_void) -> u32 {
+    unsafe extern "win64" fn add_ref(this: *mut c_void) -> u32 {
         // SAFETY: a live `Piece`.
         unsafe { &*this.cast::<Piece>() }.refs.fetch_add(1, Ordering::Relaxed) + 1
     }
 
-    unsafe extern "system" fn release(this: *mut c_void) -> u32 {
+    unsafe extern "win64" fn release(this: *mut c_void) -> u32 {
         // SAFETY: a live `Piece`.
         let left = unsafe { &*this.cast::<Piece>() }.refs.fetch_sub(1, Ordering::AcqRel) - 1;
         if left == 0 {

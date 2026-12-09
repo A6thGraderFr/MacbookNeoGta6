@@ -23,6 +23,11 @@ larp-tracy.workspace = true
 tracing.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }
 
+# The native macOS build (no Wine): the Windows API under larp's own code.
+[target.'cfg(not(windows))'.dependencies]
+larp-win32.workspace = true
+larp-native.workspace = true
+
 [features]
 # Debug-level logs and the debugging switches (frame capture, stack dumps,
 # the host debug layer, scripted keys). Off in a plain release build.

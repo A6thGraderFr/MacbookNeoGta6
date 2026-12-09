@@ -34,7 +34,7 @@ This fork does two things with it:
 | | State |
 |---|---|
 | 🍷 **On Wine** (free Game Porting Toolkit or CrossOver) | Built and packaged as the Mac kit; **not yet run on a Mac** |
-| 🦀 **Without Wine** (`crates/larp-native`) | Windows memory, executables **and DLLs**, threads, timers, the thread pool, completion ports, exceptions, the C runtime and kernel32 (**1,397 Windows functions**) done and tested; **Windows programs that bring their own DLLs run natively**, tuned for the Neo's cores; the game does not yet ([status](#-status-at-a-glance)) |
+| 🦀 **Without Wine** (`crates/larp-native`) | Windows memory, executables **and DLLs**, threads, timers, the thread pool, completion ports, exceptions, the C runtime and kernel32 (**1,397 Windows functions**) done and tested; **larp itself now builds as a real macOS program** over it and loads Windows programs with no Wine; no picture yet (no Metal renderer), so the game does not run ([status](#-status-at-a-glance)) |
 | 🪟 **On Windows** | Behaves like upstream larp-amd |
 
 > ⚠️ **Status: untested on real hardware.** It compiles and the launcher is written, but
@@ -145,19 +145,23 @@ functions it actually calls, rebuilt in Rust on top of macOS. Rosetta still runs
 code (larp's and the game's) on Apple silicon. That runtime is **`crates/larp-native`**.
 
 **The game does not run this way yet.** Ordinary Windows programs already do, from start to
-exit: programs that use the C runtime, programs that call Windows itself, and now programs
-that bring **DLLs of their own**.
+exit: programs that use the C runtime, programs that call Windows itself, and programs that
+bring **DLLs of their own**. And **larp itself is now a macOS program**: built for
+`x86_64-apple-darwin`, it starts with no Wine, maps a Windows executable and binds its imports
+to larp-native and its own Xbox code. What it cannot do yet is draw: its Direct3D 12 calls
+have nothing under them on macOS ([what is missing](#-what-is-not-done-yet)).
 
 ### 📊 Status at a glance
 
 | | |
 |---|---|
 | 🧮 **Windows functions rebuilt** | **1,397**: 561 from `kernel32`/`kernelbase`/`ntdll`, 836 from the C runtime |
-| 📝 **Rust written** | about 25,900 lines in `crates/larp-native` |
+| 📝 **Rust written** | about 25,900 lines in `crates/larp-native`, plus the shim that puts larp on it (`crates/larp-win32`, the vendored `windows` crates in `third_party/`) |
 | 🧪 **Tests** | **96 on Linux, 97 on the Mac** (the extra one reads back what macOS really did with a thread's priority); all 96 pass on Linux. On the Mac, this round's first run passed 90 of 91 library tests, every new part included; the one failure was the test's own expectation (fixed), and the full run of the latest commit waits for a GitHub Mac runner |
 | ▶️ **Windows programs that run with no Wine** | 3 programs and 3 DLLs: `hello.exe`, `winapi.exe`, `everything.exe` with `plugin.dll`, `extra.dll`, `refuse.dll` |
 | 🍏 **Checked on an Apple silicon Mac** | Yes, on GitHub's Mac runners under Rosetta, every push to `main` |
-| 🎮 **The game** | ❌ Not yet: larp itself still needs Windows, and there is no Metal renderer yet |
+| 🖥️ **larp as a macOS program** | ✅ Builds for macOS with no Wine; `larp --help`, `larp inspect` and `larp run` (map and bind) work on Linux; the Mac CI job builds it, runs the same and keeps the binary (`larp-macos-native`) |
+| 🎮 **The game** | ❌ Not yet: there is no Metal renderer, so D3D12 has nothing under it |
 
 ### 🧱 The idea in one picture
 
@@ -292,7 +296,7 @@ Honest list, roughly in the order it matters for the game:
 | Not yet | What it means |
 |---|---|
 | 🎨 **A Metal renderer** | The game draws through Direct3D 12. Replacing that with Apple's Metal is the largest single piece of work, and has not started. |
-| 🦀 **larp itself off Windows** | `larp-hle` and `larp-gpu` still call Windows through the `windows` crate. Moving them onto larp-native is the next big step. |
+| 🖼️ **Windows, input, D3D12 under larp** | larp's own calls to `user32`, `gdi32`, D3D12/DXGI, HID and XInput reach stand-ins that fail the way the real function fails (`crates/larp-win32`): no window, no controller, no device. The D3D12 ones are placeholders for the Metal backend. |
 | 🧩 **Other system DLLs** | `user32`, `gdi32`, `advapi32`, `ole32`/COM, `dxgi`, `d3d12`, `xaudio2`, `ws2_32`, `bcrypt` and the rest are not there. A program that imports any of them is refused before it starts, with the list of what is missing. |
 | ➕ **C++ runtime pieces** | C++ exceptions (`_CxxThrowException`, `__CxxFrameHandler4`) and `msvcp140`, the C++ standard library. |
 | ⚡ **Truly asynchronous I/O** | Every read and write finishes before the call returns (then reports like Windows: event, port packet or APC). Correct, but a slow disk read blocks the calling thread. |
@@ -332,7 +336,7 @@ efficiency cores. What larp-native does about that:
 | **Resources** | ✅ Done, tested (new) |
 | **Thread priorities as macOS QoS classes** | ✅ Done, tested on a Mac (new) |
 | Running whole Windows programs natively (`run` example) | ✅ Three programs and three DLLs, on Linux and on an Apple silicon Mac |
-| larp's own code (`larp-hle`, `larp-gpu`) off the Windows API | ❌ Not started (the next big step) |
+| **larp itself as a macOS program: every crate built for macOS, its Windows calls on larp-native (`crates/larp-win32`)** | ✅ Done (new): links and runs on Linux, built and run by the Mac CI job; windows, input and D3D12 are stand-ins |
 | A Metal renderer in place of D3D12 | ❌ Not started (the largest part) |
 
 ### ▶️ Try it: Windows programs, running with no Wine
@@ -429,11 +433,36 @@ atexit: goodbye from the Windows side
 
 </details>
 
+### ▶️ Try it: larp itself, with no Wine
+
+Download **`larp-macos-native`** from the latest
+[Native port run](https://github.com/A6thGraderFr/MacbookNeoGta6/actions/workflows/native.yml)
+(an x86-64 macOS binary; Rosetta runs it), or build it on a Mac:
+
+```bash
+cargo build --release -p larp --target x86_64-apple-darwin
+```
+
+```bash
+mkdir -p no-shaders
+```
+
+```bash
+LARP_SHADER_REPLACE=no-shaders target/x86_64-apple-darwin/release/larp run crates/larp-native/tests/fixtures/hello.exe
+```
+
+It maps the program and binds every import (`bound hello.exe: 3 hle, 20 host, 0 title, 0
+missing`). `--execute` goes on into larp's start-up for a title, and for a test program stops
+where larp looks for the game's own code. On Linux the same build is
+`RUSTFLAGS="--cfg larp_native" cargo build -p larp`.
+
 ### 🧪 Tests
 
 The **Native port** workflow (`.github/workflows/native.yml`) runs on every push to `main`. It
 runs the whole suite on Linux (debug and release) and on an Apple silicon Mac as an x86-64
-program under Rosetta, then runs `hello.exe`, `winapi.exe` and `everything.exe` on both. The
+program under Rosetta, then runs `hello.exe`, `winapi.exe` and `everything.exe` on both, then
+builds larp itself as a native program on both, tests the shim (`larp-win32`) and runs larp on
+`hello.exe`; the Mac job keeps the binary as `larp-macos-native`. The
 Mac job has one extra test: it sets a thread's Windows priority and asks macOS which QoS class
 the thread really got. On its first run it caught a mistake in the test itself, and showed that
 macOS gives each priority exactly the class larp-native asks for. To run them on your own Mac (Rosetta installed:

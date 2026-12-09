@@ -198,7 +198,7 @@ pub fn use_console_timers() {
     // Looked up, not imported: Wine before 8.0 (the free Game Porting
     // Toolkit build is 7.7) has no `SetProcessInformation`, and an import of
     // it would keep `larp.exe` from loading. Only Windows 11 needs it.
-    type SetInformation = unsafe extern "system" fn(
+    type SetInformation = unsafe extern "win64" fn(
         windows_sys::Win32::Foundation::HANDLE,
         PROCESS_INFORMATION_CLASS,
         *const std::ffi::c_void,

@@ -266,7 +266,7 @@ fn l4() -> &'static ID3D12GraphicsCommandList4_Vtbl {
 /// One replaced method: what it counts, then the host's own.
 macro_rules! counted {
     ($name:ident($this:ident $(, $arg:ident: $ty:ty)*) -> $ret:ty, $host:expr, $count:block) => {
-        unsafe extern "system" fn $name($this: *mut c_void $(, $arg: $ty)*) -> $ret {
+        unsafe extern "win64" fn $name($this: *mut c_void $(, $arg: $ty)*) -> $ret {
             $count
             // SAFETY: the call as it was made, to the method it was made for.
             unsafe { ($host)($this $(, $arg)*) }

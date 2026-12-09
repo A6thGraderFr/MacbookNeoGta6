@@ -24,7 +24,7 @@ use windows::Win32::Graphics::Dxgi::{DXGI_SWAP_CHAIN_DESC1, IDXGIFactory2, IDXGI
 use windows::core::{GUID, Interface};
 
 type Handle = *mut c_void;
-type LogFn = unsafe extern "C" fn(*const c_char, u32, *mut c_void);
+type LogFn = unsafe extern "win64" fn(*const c_char, u32, *mut c_void);
 
 const SUCCESS: i32 = 0;
 // xefg_swapchain.h, xefg_swapchain_d3d12.h, xell.h (XeSS SDK 3.0).
@@ -120,22 +120,22 @@ const _: () = {
 };
 
 struct Api {
-    create: unsafe extern "C" fn(*mut c_void, *mut Handle) -> i32,
-    set_logging: unsafe extern "C" fn(Handle, u32, LogFn, *mut c_void) -> i32,
-    set_latency: unsafe extern "C" fn(Handle, Handle) -> i32,
-    init_from_desc: unsafe extern "C" fn(Handle, HWND, *const DXGI_SWAP_CHAIN_DESC1, *const c_void, *mut c_void, *mut c_void, *const InitParams) -> i32,
-    swap_chain_ptr: unsafe extern "C" fn(Handle, *const GUID, *mut *mut c_void) -> i32,
-    properties: unsafe extern "C" fn(Handle, *mut Properties) -> i32,
-    set_interpolated: unsafe extern "C" fn(Handle, u32) -> i32,
-    set_enabled: unsafe extern "C" fn(Handle, u32) -> i32,
-    tag_resource: unsafe extern "C" fn(Handle, *mut c_void, u32, *const ResourceData) -> i32,
-    tag_constants: unsafe extern "C" fn(Handle, u32, *const FrameConstants) -> i32,
-    set_present_id: unsafe extern "C" fn(Handle, u32) -> i32,
-    last_status: unsafe extern "C" fn(Handle, *mut PresentStatus) -> i32,
-    xell_create: unsafe extern "C" fn(*mut c_void, *mut Handle) -> i32,
-    xell_sleep_mode: unsafe extern "C" fn(Handle, *const SleepParams) -> i32,
-    xell_sleep: unsafe extern "C" fn(Handle, u32) -> i32,
-    xell_marker: unsafe extern "C" fn(Handle, u32, u32) -> i32,
+    create: unsafe extern "win64" fn(*mut c_void, *mut Handle) -> i32,
+    set_logging: unsafe extern "win64" fn(Handle, u32, LogFn, *mut c_void) -> i32,
+    set_latency: unsafe extern "win64" fn(Handle, Handle) -> i32,
+    init_from_desc: unsafe extern "win64" fn(Handle, HWND, *const DXGI_SWAP_CHAIN_DESC1, *const c_void, *mut c_void, *mut c_void, *const InitParams) -> i32,
+    swap_chain_ptr: unsafe extern "win64" fn(Handle, *const GUID, *mut *mut c_void) -> i32,
+    properties: unsafe extern "win64" fn(Handle, *mut Properties) -> i32,
+    set_interpolated: unsafe extern "win64" fn(Handle, u32) -> i32,
+    set_enabled: unsafe extern "win64" fn(Handle, u32) -> i32,
+    tag_resource: unsafe extern "win64" fn(Handle, *mut c_void, u32, *const ResourceData) -> i32,
+    tag_constants: unsafe extern "win64" fn(Handle, u32, *const FrameConstants) -> i32,
+    set_present_id: unsafe extern "win64" fn(Handle, u32) -> i32,
+    last_status: unsafe extern "win64" fn(Handle, *mut PresentStatus) -> i32,
+    xell_create: unsafe extern "win64" fn(*mut c_void, *mut Handle) -> i32,
+    xell_sleep_mode: unsafe extern "win64" fn(Handle, *const SleepParams) -> i32,
+    xell_sleep: unsafe extern "win64" fn(Handle, u32) -> i32,
+    xell_marker: unsafe extern "win64" fn(Handle, u32, u32) -> i32,
 }
 
 static API: OnceLock<Result<Api, String>> = OnceLock::new();
@@ -190,7 +190,7 @@ fn load() -> Result<Api, String> {
         };
     }
     let mut v = Version::default();
-    let get_version: unsafe extern "C" fn(*mut Version) -> i32 = f!(fg, c"xefgSwapChainGetVersion");
+    let get_version: unsafe extern "win64" fn(*mut Version) -> i32 = f!(fg, c"xefgSwapChainGetVersion");
     // SAFETY: room for the answer.
     if unsafe { get_version(&mut v) } == SUCCESS {
         let _ = VERSION.set(format!("{}.{}.{}", v.major, v.minor, v.patch));
@@ -228,7 +228,7 @@ fn api() -> Option<&'static Api> {
     }
 }
 
-unsafe extern "C" fn log(message: *const c_char, level: u32, _: *mut c_void) {
+unsafe extern "win64" fn log(message: *const c_char, level: u32, _: *mut c_void) {
     if message.is_null() {
         return;
     }

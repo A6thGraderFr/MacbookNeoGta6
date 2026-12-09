@@ -104,7 +104,7 @@ fn precise_naps() -> bool {
 }
 
 #[cfg(windows)]
-#[link(name = "ntdll", kind = "raw-dylib")]
+#[cfg_attr(windows, link(name = "ntdll", kind = "raw-dylib"))]
 unsafe extern "system" {
     /// `(alertable, interval)`: a negative interval is relative, in 100 ns
     /// units. Wine's is `select` for a non-alertable delay.
@@ -120,8 +120,8 @@ fn ask_wine() -> Option<WineHost> {
 fn ask_wine() -> Option<WineHost> {
     use std::ffi::{CStr, c_char};
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
-    type Version = unsafe extern "C" fn() -> *const c_char;
-    type HostVersion = unsafe extern "C" fn(*mut *const c_char, *mut *const c_char);
+    type Version = unsafe extern "win64" fn() -> *const c_char;
+    type HostVersion = unsafe extern "win64" fn(*mut *const c_char, *mut *const c_char);
     let text = |p: *const c_char| {
         if p.is_null() {
             String::new()
@@ -163,7 +163,7 @@ pub struct Placeholders {
 }
 
 /// `MapViewOfFile3` (windows-sys' declaration of it).
-pub type MapViewOfFile3 = unsafe extern "system" fn(
+pub type MapViewOfFile3 = unsafe extern "win64" fn(
     windows_sys::Win32::Foundation::HANDLE,
     windows_sys::Win32::Foundation::HANDLE,
     *const std::ffi::c_void,
@@ -176,7 +176,7 @@ pub type MapViewOfFile3 = unsafe extern "system" fn(
 ) -> windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS;
 
 /// `UnmapViewOfFile2` (windows-sys' declaration of it).
-pub type UnmapViewOfFile2 = unsafe extern "system" fn(
+pub type UnmapViewOfFile2 = unsafe extern "win64" fn(
     windows_sys::Win32::Foundation::HANDLE,
     windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS,
     u32,

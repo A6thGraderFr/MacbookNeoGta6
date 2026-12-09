@@ -335,7 +335,7 @@ pub(crate) fn succeeded(result: u32) -> bool {
 }
 
 // The core's exports (`nvsdk_ngx.h`; `__cdecl`, the Win64 convention).
-type InitProjectId = unsafe extern "C" fn(
+type InitProjectId = unsafe extern "win64" fn(
     project: *const u8,
     engine: i32,
     engine_version: *const u8,
@@ -344,14 +344,14 @@ type InitProjectId = unsafe extern "C" fn(
     version: u32,
     info: *const CommonInfo,
 ) -> u32;
-pub(crate) type GetParams = unsafe extern "C" fn(out: *mut *mut Params) -> u32;
-pub(crate) type DestroyParams = unsafe extern "C" fn(params: *mut Params) -> u32;
+pub(crate) type GetParams = unsafe extern "win64" fn(out: *mut *mut Params) -> u32;
+pub(crate) type DestroyParams = unsafe extern "win64" fn(params: *mut Params) -> u32;
 pub(crate) type CreateFeature =
-    unsafe extern "C" fn(list: *mut c_void, feature: i32, params: *mut Params, handle: *mut *mut c_void) -> u32;
+    unsafe extern "win64" fn(list: *mut c_void, feature: i32, params: *mut Params, handle: *mut *mut c_void) -> u32;
 pub(crate) type EvaluateFeature =
-    unsafe extern "C" fn(list: *mut c_void, handle: *const c_void, params: *const Params, progress: *const c_void) -> u32;
-pub(crate) type ReleaseFeature = unsafe extern "C" fn(handle: *mut c_void) -> u32;
-type LogCallback = unsafe extern "C" fn(message: *const u8, level: u32, feature: i32);
+    unsafe extern "win64" fn(list: *mut c_void, handle: *const c_void, params: *const Params, progress: *const c_void) -> u32;
+pub(crate) type ReleaseFeature = unsafe extern "win64" fn(handle: *mut c_void) -> u32;
+type LogCallback = unsafe extern "win64" fn(message: *const u8, level: u32, feature: i32);
 
 /// `NVSDK_NGX_FeatureCommonInfo`.
 #[repr(C)]
@@ -429,7 +429,7 @@ impl Map {
 
     pub(crate) fn set_u32(&self, name: &std::ffi::CStr, value: u32) {
         // SAFETY: the table's entry for this overload ([`Layout`]).
-        let f: unsafe extern "C" fn(*mut Params, *const u8, u32) =
+        let f: unsafe extern "win64" fn(*mut Params, *const u8, u32) =
             unsafe { std::mem::transmute(self.slot(self.layout.set_u32)) };
         // SAFETY: a live map and a terminated name.
         unsafe { f(self.params, name.as_ptr().cast(), value) };
@@ -437,7 +437,7 @@ impl Map {
 
     pub(crate) fn set_i32(&self, name: &std::ffi::CStr, value: i32) {
         // SAFETY: as `set_u32`.
-        let f: unsafe extern "C" fn(*mut Params, *const u8, i32) =
+        let f: unsafe extern "win64" fn(*mut Params, *const u8, i32) =
             unsafe { std::mem::transmute(self.slot(self.layout.set_i32)) };
         // SAFETY: as `set_u32`.
         unsafe { f(self.params, name.as_ptr().cast(), value) };
@@ -445,7 +445,7 @@ impl Map {
 
     pub(crate) fn set_f32(&self, name: &std::ffi::CStr, value: f32) {
         // SAFETY: as `set_u32`.
-        let f: unsafe extern "C" fn(*mut Params, *const u8, f32) =
+        let f: unsafe extern "win64" fn(*mut Params, *const u8, f32) =
             unsafe { std::mem::transmute(self.slot(self.layout.set_f32)) };
         // SAFETY: as `set_u32`.
         unsafe { f(self.params, name.as_ptr().cast(), value) };
@@ -453,7 +453,7 @@ impl Map {
 
     pub(crate) fn set_resource(&self, name: &std::ffi::CStr, value: *mut c_void) {
         // SAFETY: as `set_u32`.
-        let f: unsafe extern "C" fn(*mut Params, *const u8, *mut c_void) =
+        let f: unsafe extern "win64" fn(*mut Params, *const u8, *mut c_void) =
             unsafe { std::mem::transmute(self.slot(self.layout.set_d3d12)) };
         // SAFETY: as `set_u32`; NGX holds no reference to the resource.
         unsafe { f(self.params, name.as_ptr().cast(), value) };
@@ -463,7 +463,7 @@ impl Map {
     /// valid until then.
     pub(crate) fn set_pointer(&self, name: &std::ffi::CStr, value: *const c_void) {
         // SAFETY: as `set_u32`.
-        let f: unsafe extern "C" fn(*mut Params, *const u8, *const c_void) =
+        let f: unsafe extern "win64" fn(*mut Params, *const u8, *const c_void) =
             unsafe { std::mem::transmute(self.slot(self.layout.set_pointer)) };
         // SAFETY: as `set_u32`.
         unsafe { f(self.params, name.as_ptr().cast(), value) };
@@ -474,7 +474,7 @@ impl Map {
         let mut out = 0u64;
         // SAFETY: the table's entry; every overload takes a pointer to at
         // most eight bytes.
-        let f: unsafe extern "C" fn(*const Params, *const u8, *mut u64) -> u32 =
+        let f: unsafe extern "win64" fn(*const Params, *const u8, *mut u64) -> u32 =
             unsafe { std::mem::transmute(self.slot(index)) };
         // SAFETY: a live map, a terminated name and eight writable bytes.
         let result = unsafe { f(self.params, name.as_ptr().cast(), &mut out) };
@@ -596,7 +596,7 @@ fn export(module: usize, name: &std::ffi::CStr) -> Result<usize, String> {
 }
 
 /// NGX's own log lines (`LARP_DLSS_LOG=1`).
-unsafe extern "C" fn ngx_log(message: *const u8, _level: u32, _feature: i32) {
+unsafe extern "win64" fn ngx_log(message: *const u8, _level: u32, _feature: i32) {
     if message.is_null() {
         return;
     }
@@ -931,7 +931,7 @@ fn read<T: Copy>(desc: *const u8, offset: usize) -> T {
 /// own taken (the title took the FidelityFX path itself), for the default.
 /// A context is written whatever the runtime answered: the title does not
 /// test the result (`gctx_ffx_fsr_create_context_q`).
-pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8, _alloc: *const c_void) -> u32 {
+pub extern "win64" fn create_context(context: *mut *mut c_void, desc: *const u8, _alloc: *const c_void) -> u32 {
     let _zone = larp_tracy::zone!("upscaler: create context");
     if context.is_null() || desc.is_null() {
         return FFX_PARAMETER;
@@ -975,7 +975,7 @@ pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8
 }
 
 /// `ffxDestroyContext(context, allocator)`.
-pub extern "system" fn destroy_context(context: *mut *mut c_void, _alloc: *const c_void) -> u32 {
+pub extern "win64" fn destroy_context(context: *mut *mut c_void, _alloc: *const c_void) -> u32 {
     if context.is_null() {
         return FFX_PARAMETER;
     }
@@ -1006,7 +1006,7 @@ fn halton(index: i32, base: i32) -> f32 {
 
 /// `ffxQuery(context, description)`: on an FSR context the runtime's
 /// answer ([`crate::fsr::query`]), else answered here.
-pub extern "system" fn query(context: *mut *mut c_void, desc: *mut u8) -> u32 {
+pub extern "win64" fn query(context: *mut *mut c_void, desc: *mut u8) -> u32 {
     if desc.is_null() {
         return FFX_PARAMETER;
     }
@@ -1245,7 +1245,7 @@ pub(crate) fn output_resource<'a>(list: &crate::host::HostList, resource: This) 
 /// `ffxDispatch(context, description)`: on an FSR context the runtime's
 /// dispatch ([`crate::fsr::dispatch`]), else DLSS evaluated where the
 /// title's list stands.
-pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
+pub extern "win64" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
     let _zone = larp_tracy::zone!("upscaler: evaluate");
     if context.is_null() || desc.is_null() {
         return FFX_PARAMETER;

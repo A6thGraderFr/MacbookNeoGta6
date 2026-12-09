@@ -332,7 +332,7 @@ pub(crate) fn wrap(
 /// AMD's swap chain calls this from its own thread to record a frame's
 /// generation (`FfxApiFrameGenerationDispatchFunc`): passed on to the
 /// context, whose handle is the user context.
-unsafe extern "C" fn generation_callback(params: *mut Header, context: *mut c_void) -> u32 {
+unsafe extern "win64" fn generation_callback(params: *mut Header, context: *mut c_void) -> u32 {
     let Some(api) = ffx::api() else { return ffx::ERROR };
     let mut handle: ffx::Context = context;
     // SAFETY: the runtime's description and a live context of ours (the
@@ -448,7 +448,7 @@ fn count_shown() {
 /// generated (`FfxApiPresentCallbackFunc`), to put it into the buffer that
 /// is presented: copied, with the interface drawn over it. Without it the
 /// swap chain copies the picture as it is.
-unsafe extern "C" fn present_callback(params: *mut PresentParams, _context: *mut c_void) -> u32 {
+unsafe extern "win64" fn present_callback(params: *mut PresentParams, _context: *mut c_void) -> u32 {
     use windows::Win32::Graphics::Direct3D12::*;
     count_shown();
     let Some(host) = crate::host::host() else { return ffx::ERROR };

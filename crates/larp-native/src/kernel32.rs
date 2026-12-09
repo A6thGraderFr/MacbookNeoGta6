@@ -292,6 +292,26 @@ pub(crate) fn object(handle: usize) -> Option<Arc<Object>> {
     handles().get(&handle).cloned()
 }
 
+/// A descriptor of the caller's own (a duplicate) for the open file behind
+/// `handle`, which is closed; -1 if `handle` is no open file. For larp's
+/// own code, whose `File::from_raw_handle` wants a descriptor off Windows.
+pub fn handle_into_fd(handle: usize) -> i32 {
+    let fd = object(handle).map_or(-1, |o| file::fd_of(&o));
+    if fd < 0 {
+        return -1;
+    }
+    // SAFETY: duplicates a descriptor of ours; the copy is the caller's.
+    let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
+    close_handle(handle);
+    copy
+}
+
+/// A new file handle for a duplicate of `fd` (the caller keeps `fd`); 0 if
+/// it cannot be duplicated.
+pub fn fd_to_handle(fd: i32) -> usize {
+    file::handle_for_fd(fd)
+}
+
 /// Closes `handle`; false if it was none.
 pub(crate) fn close_handle(handle: usize) -> bool {
     if file::is_std_handle(handle) || handle == CURRENT_PROCESS || handle == CURRENT_THREAD {

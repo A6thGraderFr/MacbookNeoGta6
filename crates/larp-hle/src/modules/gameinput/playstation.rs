@@ -48,7 +48,7 @@ impl Sony {
 
     /// The calibration feature report: asking for it switches a pad on
     /// Bluetooth from its short reports to the full ones.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos", larp_native))]
     fn full_reports_feature(self) -> u8 {
         match self {
             Sony::DualShock4 => 0x02,
@@ -58,7 +58,7 @@ impl Sony {
 
     /// The feature report with the pad's Bluetooth address at 1..7: the
     /// DualSense's on both transports, the DualShock 4's over USB only.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos", larp_native))]
     fn pairing_feature(self) -> u8 {
         match self {
             Sony::DualShock4 => 0x12,
@@ -66,7 +66,7 @@ impl Sony {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos", larp_native))]
     fn name(self) -> &'static str {
         match self {
             Sony::DualShock4 => "DualShock 4",
@@ -401,18 +401,18 @@ fn effect(ty: i32, params: [f32; 3]) -> Trigger {
 
 /// Where the title's `pad` class apply lives in the 1.0.2.1 image, and the
 /// vtable slot that holds it (also the base vtable's slot 22).
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", larp_native))]
 const APPLY_RVA: usize = 0xc16250;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", larp_native))]
 const APPLY_SLOT_RVA: usize = 0x65f1cf0;
 /// Upper bound on the mapped image, for validating pointers the title passes.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", larp_native))]
 const IMAGE_MAX: usize = 0xb06c200;
 
 /// Points the title's pad apply at [`apply_hook`], which forwards the effects
 /// it builds and then runs the original. Only with `LARP_DS_TRIGGERS=1`,
 /// and only when the slot still holds the expected function.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", larp_native))]
 pub(super) fn install_hook() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
@@ -463,11 +463,11 @@ pub(super) fn install_hook() {
     tracing::info!("adaptive triggers: forwarding the title's DualSense effects");
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", larp_native))]
 static ORIGINAL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-#[cfg(windows)]
-unsafe extern "system" fn apply_hook(
+#[cfg(any(windows, target_os = "macos", larp_native))]
+unsafe extern "win64" fn apply_hook(
     pad: *mut std::ffi::c_void,
     list: *const std::ffi::c_void,
 ) -> u8 {
@@ -477,7 +477,7 @@ unsafe extern "system" fn apply_hook(
         return 0;
     }
     // SAFETY: the slot held this function until [`install_hook`] replaced it.
-    let original: unsafe extern "system" fn(*mut std::ffi::c_void, *const std::ffi::c_void) -> u8 =
+    let original: unsafe extern "win64" fn(*mut std::ffi::c_void, *const std::ffi::c_void) -> u8 =
         unsafe { std::mem::transmute(original) };
     // SAFETY: forwarded from the title's call.
     let result = unsafe { original(pad, list) };
@@ -490,7 +490,7 @@ unsafe extern "system" fn apply_hook(
 
 /// Reads the effect objects the title built and keeps the last one of each
 /// trigger. The list is `{ pointer, count }` at `list`.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", larp_native))]
 unsafe fn capture(base: usize, list: *const std::ffi::c_void) {
     let empty = Triggers::default();
     if list.is_null() {
@@ -531,7 +531,7 @@ unsafe fn capture(base: usize, list: *const std::ffi::c_void) {
         if !in_image(getter, 1) {
             continue;
         }
-        let getter: unsafe extern "system" fn(*const std::ffi::c_void) -> i32 =
+        let getter: unsafe extern "win64" fn(*const std::ffi::c_void) -> i32 =
             unsafe { std::mem::transmute(getter) };
         // SAFETY: a method of this object's vtable.
         let ty = unsafe { getter(object) };
@@ -788,7 +788,7 @@ pub(super) fn rumble_report_with_lightbar(
     r
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", larp_native))]
 pub(super) use host::{hid_paths, pads, rumble, stop_rumble};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -801,7 +801,7 @@ pub(super) enum Mode {
 /// `LARP_DUALSENSE`, named before the DualShock 4 was read and kept for
 /// both: 0 reads no PlayStation pad, 1 reads them beside XInput's pads, and
 /// anything else only while XInput lists none.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", larp_native))]
 pub(super) fn mode() -> Mode {
     static MODE: std::sync::LazyLock<Mode> =
         std::sync::LazyLock::new(|| match std::env::var("LARP_DUALSENSE").as_deref() {
@@ -817,7 +817,7 @@ pub(super) fn mode() -> Mode {
 /// the runner draws PlayStation prompts at the start when it is (unless
 /// `LARP_PROMPTS=xbox`).
 /// None with `LARP_DUALSENSE=0`, which reads no PlayStation pad.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", larp_native))]
 pub(super) fn present() -> bool {
     mode() != Mode::Off && hid_paths().iter().any(|path| in_path(&String::from_utf16_lossy(path)).is_some())
 }
@@ -836,7 +836,7 @@ pub(super) fn in_path(path: &str) -> Option<Sony> {
 }
 
 /// Keep the device already routed to this slot, or take an unclaimed HID pad.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", larp_native, test))]
 pub(super) fn hid_for_slot(
     slot: usize,
     pads: &[(u64, PadState)],
@@ -888,7 +888,7 @@ pub(super) fn slots(
     xinput
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", larp_native))]
 mod host {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{LazyLock, Mutex, PoisonError};
@@ -1885,7 +1885,7 @@ mod tests {
     /// With a pad connected: sends the fixed test effect (feedback on the
     /// right trigger, a weapon stop on the left) for a few seconds. A pad that
     /// takes it is easy to tell from one that does not.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos", larp_native))]
     #[test]
     #[ignore = "needs a pad: cargo test -p darner-hle connected_playstation_triggers -- --ignored --nocapture"]
     fn connected_playstation_triggers() {
@@ -1903,7 +1903,7 @@ mod tests {
 
     /// With a pad connected: rumbles each PlayStation pad for a second, then
     /// prints every change of state for `DARNER_PAD_SECONDS` (default 20).
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos", larp_native))]
     #[test]
     #[ignore = "needs a pad: cargo test -p darner-hle connected_playstation_pads -- --ignored --nocapture"]
     fn connected_playstation_pads() {

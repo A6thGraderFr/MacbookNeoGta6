@@ -9,12 +9,12 @@ use crate::{HleModule, hle_export, runtime};
 /// `Sleep(ms)`: the return address is the place, and it is on the stack
 /// only here, before any frame of ours.
 #[unsafe(naked)]
-extern "system" fn Sleep(_ms: u32) {
+extern "win64" fn Sleep(_ms: u32) {
     core::arch::naked_asm!("mov rdx, [rsp]", "jmp {from}", from = sym sleep_from)
 }
 
 /// `Sleep(ms)` called from `caller`.
-extern "system" fn sleep_from(ms: u32, caller: usize) {
+extern "win64" fn sleep_from(ms: u32, caller: usize) {
     // An offset past the image's end is a caller above the title, and
     // reads as one.
     let place = runtime::main_image().and_then(|base| caller.checked_sub(base)).unwrap_or(0);

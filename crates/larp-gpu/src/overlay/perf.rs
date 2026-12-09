@@ -684,7 +684,11 @@ mod sampler {
             };
             rows.push(line(larp_core::i18n::text("perf.frame_gen"), fg, fg_tone));
             // AMD Anti-Lag 2: on with the frames it paced, paused while frame generation runs.
-            match crate::antilag::status() {
+            #[cfg(windows)]
+            let antilag = crate::antilag::status();
+            #[cfg(not(windows))]
+            let antilag: Option<(bool, u64)> = None;
+            match antilag {
                 Some((true, paced)) => {
                     rows.push(line("ANTI-LAG 2", format!("{} ({paced})", larp_core::i18n::text("menu.choice.on")), Tone::Value))
                 }

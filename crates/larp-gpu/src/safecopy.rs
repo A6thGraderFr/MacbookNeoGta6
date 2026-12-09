@@ -53,34 +53,31 @@
 
 #[cfg(target_arch = "x86_64")]
 std::arch::global_asm!(
-    ".section .text,\"xr\"",
+    larp_core::asm_text!(),
     ".p2align 4",
-    ".globl larp_read_in_place",
-    ".def larp_read_in_place; .scl 2; .type 32; .endef",
-    ".seh_proc larp_read_in_place",
-    "larp_read_in_place:",
+    larp_core::asm_def!("larp_read_in_place"),
+    larp_core::asm_seh!("proc larp_read_in_place"),
+    larp_core::asm_label!("larp_read_in_place"),
     "push rdi",
-    ".seh_pushreg rdi",
+    larp_core::asm_seh!("pushreg rdi"),
     "push rsi",
-    ".seh_pushreg rsi",
-    ".seh_endprologue",
+    larp_core::asm_seh!("pushreg rsi"),
+    larp_core::asm_seh!("endprologue"),
     "mov rdi, rcx",
     "mov rsi, rdx",
     "mov rcx, r8",
-    ".globl larp_read_in_place_at",
-    "larp_read_in_place_at:",
+    larp_core::asm_label!("larp_read_in_place_at"),
     "rep movsb",
     "xor eax, eax",
     "pop rsi",
     "pop rdi",
     "ret",
-    ".globl larp_read_in_place_fault",
-    "larp_read_in_place_fault:",
+    larp_core::asm_label!("larp_read_in_place_fault"),
     "mov eax, 1",
     "pop rsi",
     "pop rdi",
     "ret",
-    ".seh_endproc",
+    larp_core::asm_seh!("endproc"),
 );
 
 // The same routine for the copies under Wine ([`wine`]), with labels of its
@@ -88,38 +85,35 @@ std::arch::global_asm!(
 // handler knows its instruction (`crate::watch`).
 #[cfg(target_arch = "x86_64")]
 std::arch::global_asm!(
-    ".section .text,\"xr\"",
+    larp_core::asm_text!(),
     ".p2align 4",
-    ".globl larp_copy_wine",
-    ".def larp_copy_wine; .scl 2; .type 32; .endef",
-    ".seh_proc larp_copy_wine",
-    "larp_copy_wine:",
+    larp_core::asm_def!("larp_copy_wine"),
+    larp_core::asm_seh!("proc larp_copy_wine"),
+    larp_core::asm_label!("larp_copy_wine"),
     "push rdi",
-    ".seh_pushreg rdi",
+    larp_core::asm_seh!("pushreg rdi"),
     "push rsi",
-    ".seh_pushreg rsi",
-    ".seh_endprologue",
+    larp_core::asm_seh!("pushreg rsi"),
+    larp_core::asm_seh!("endprologue"),
     "mov rdi, rcx",
     "mov rsi, rdx",
     "mov rcx, r8",
-    ".globl larp_copy_wine_at",
-    "larp_copy_wine_at:",
+    larp_core::asm_label!("larp_copy_wine_at"),
     "rep movsb",
     "xor eax, eax",
     "pop rsi",
     "pop rdi",
     "ret",
-    ".globl larp_copy_wine_fault",
-    "larp_copy_wine_fault:",
+    larp_core::asm_label!("larp_copy_wine_fault"),
     "mov eax, 1",
     "pop rsi",
     "pop rdi",
     "ret",
-    ".seh_endproc",
+    larp_core::asm_seh!("endproc"),
 );
 
 #[cfg(target_arch = "x86_64")]
-unsafe extern "C" {
+unsafe extern "win64" {
     /// Copies `len` bytes from `src` to `dst`; 0 if done, 1 if a page
     /// faulted (part of `dst` may be written).
     fn larp_read_in_place(dst: *mut u8, src: *const u8, len: usize) -> u32;
@@ -168,7 +162,7 @@ fn install() {
     use windows_sys::Win32::System::Diagnostics::Debug::{
         AddVectoredExceptionHandler, EXCEPTION_CONTINUE_EXECUTION, EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS,
     };
-    unsafe extern "system" fn on_fault(info: *mut EXCEPTION_POINTERS) -> i32 {
+    unsafe extern "win64" fn on_fault(info: *mut EXCEPTION_POINTERS) -> i32 {
         // SAFETY: the system passes the exception being dispatched and the
         // faulting thread's context.
         unsafe {
@@ -198,7 +192,7 @@ fn install() {
     // SAFETY: the handler reads the exception and moves only a thread that
     // faulted on our copy instruction to that routine's failure return.
     ONCE.call_once(|| unsafe {
-        AddVectoredExceptionHandler(1, Some(on_fault));
+        AddVectoredExceptionHandler(1, Some(larp_core::callback!(on_fault)));
     });
 }
 

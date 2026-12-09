@@ -33,7 +33,7 @@
 //! layer does not set; not call stacks.
 
 use std::ffi::{c_char, c_void};
-use std::os::windows::ffi::OsStrExt;
+use larp_core::os::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -73,28 +73,28 @@ const END_S: u64 = 15;
 
 /// `GFSDK_Aftermath_GpuCrashDumpCb` and `_ShaderDebugInfoCb`: the data, its
 /// size, the user pointer.
-type DataCb = unsafe extern "C" fn(*const c_void, u32, *mut c_void);
+type DataCb = unsafe extern "win64" fn(*const c_void, u32, *mut c_void);
 /// `PFN_GFSDK_Aftermath_AddGpuCrashDumpDescription`.
-type AddDescription = unsafe extern "C" fn(u32, *const c_char);
+type AddDescription = unsafe extern "win64" fn(u32, *const c_char);
 /// `GFSDK_Aftermath_GpuCrashDumpDescriptionCb`.
-type DescriptionCb = unsafe extern "C" fn(AddDescription, *mut c_void);
+type DescriptionCb = unsafe extern "win64" fn(AddDescription, *mut c_void);
 
 /// The library with crash dumps enabled, and the dumps' folder.
 struct Lib {
     folder: PathBuf,
     /// `GFSDK_Aftermath_DX12_Initialize(version, flags, device)`.
-    initialize: unsafe extern "C" fn(u32, u32, *mut c_void) -> u32,
+    initialize: unsafe extern "win64" fn(u32, u32, *mut c_void) -> u32,
     /// `GFSDK_Aftermath_GetCrashDumpStatus(out status)`.
-    status: unsafe extern "C" fn(*mut u32) -> u32,
+    status: unsafe extern "win64" fn(*mut u32) -> u32,
     /// `GFSDK_Aftermath_GetShaderDebugInfoIdentifier(version, data, size, out id)`.
-    identifier: unsafe extern "C" fn(u32, *const c_void, u32, *mut [u64; 2]) -> u32,
+    identifier: unsafe extern "win64" fn(u32, *const c_void, u32, *mut [u64; 2]) -> u32,
     /// `GFSDK_Aftermath_GpuCrashDump_CreateDecoder(version, dump, size, out decoder)`.
-    create_decoder: unsafe extern "C" fn(u32, *const c_void, u32, *mut *mut c_void) -> u32,
+    create_decoder: unsafe extern "win64" fn(u32, *const c_void, u32, *mut *mut c_void) -> u32,
     /// `GFSDK_Aftermath_GpuCrashDump_DestroyDecoder(decoder)`.
-    destroy_decoder: unsafe extern "C" fn(*mut c_void) -> u32,
+    destroy_decoder: unsafe extern "win64" fn(*mut c_void) -> u32,
     /// `GFSDK_Aftermath_GpuCrashDump_GenerateJSON(decoder, decoder flags,
     /// format flags, three lookup callbacks, user pointer, out size)`.
-    generate_json: unsafe extern "C" fn(
+    generate_json: unsafe extern "win64" fn(
         *mut c_void,
         u32,
         u32,
@@ -105,7 +105,7 @@ struct Lib {
         *mut u32,
     ) -> u32,
     /// `GFSDK_Aftermath_GpuCrashDump_GetJSON(decoder, buffer size, buffer)`.
-    get_json: unsafe extern "C" fn(*mut c_void, u32, *mut c_char) -> u32,
+    get_json: unsafe extern "win64" fn(*mut c_void, u32, *mut c_char) -> u32,
 }
 
 static LIB: OnceLock<Lib> = OnceLock::new();
@@ -197,7 +197,7 @@ pub(crate) fn enable() {
     // `GFSDK_Aftermath_EnableGpuCrashDumps(version, watched APIs, flags,
     // dump callback, debug information callback, description callback,
     // marker callback, user pointer)`.
-    let enable: unsafe extern "C" fn(
+    let enable: unsafe extern "win64" fn(
         u32,
         u32,
         u32,
@@ -346,7 +346,7 @@ impl Lib {
 /// [`END_S`] seconds on, if the thread that finds the device removed has
 /// not ended it by then (`crate::host::fail`, which waits for this call
 /// to return).
-unsafe extern "C" fn on_dump(dump: *const c_void, size: u32, _user: *mut c_void) {
+unsafe extern "win64" fn on_dump(dump: *const c_void, size: u32, _user: *mut c_void) {
     let Some(lib) = LIB.get() else { return };
     if dump.is_null() {
         return;
@@ -380,7 +380,7 @@ unsafe extern "C" fn on_dump(dump: *const c_void, size: u32, _user: *mut c_void)
 /// The driver's line tables of one shader in a dump (before [`on_dump`]):
 /// written to the folder under the name NVIDIA's sample gives them, the
 /// identifier the dump refers to them by.
-unsafe extern "C" fn on_debug_info(data: *const c_void, size: u32, _user: *mut c_void) {
+unsafe extern "win64" fn on_debug_info(data: *const c_void, size: u32, _user: *mut c_void) {
     let Some(lib) = LIB.get() else { return };
     if data.is_null() {
         return;
@@ -401,7 +401,7 @@ unsafe extern "C" fn on_debug_info(data: *const c_void, size: u32, _user: *mut c
 }
 
 /// What the dump says of the program that made it.
-unsafe extern "C" fn on_description(add: AddDescription, _user: *mut c_void) {
+unsafe extern "win64" fn on_description(add: AddDescription, _user: *mut c_void) {
     // SAFETY: the library's function, called on this thread before the
     // callback returns, as it asks.
     unsafe { add(KEY_APPLICATION, c"larp".as_ptr()) };

@@ -21,9 +21,9 @@ use larp_formats::gfx::{
     self, Change, Contour, Depth, Edge, Movie, Placement, Point, ShapeBody, Sprite,
 };
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", larp_native))]
 mod font;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", larp_native))]
 pub mod hook;
 mod playstation;
 

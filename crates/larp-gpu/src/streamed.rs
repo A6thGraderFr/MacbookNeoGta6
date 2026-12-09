@@ -159,7 +159,7 @@ fn give_up(pages: &[(usize, usize)]) {
     // Looked up, not imported: Wine before 8.0 (the free Game Porting
     // Toolkit build is 7.7) has no `DiscardVirtualMemory`, and an import of
     // it would keep `larp.exe` from loading; `MEM_RESET` does the same there.
-    type Discard = unsafe extern "system" fn(*mut std::ffi::c_void, usize) -> u32;
+    type Discard = unsafe extern "win64" fn(*mut std::ffi::c_void, usize) -> u32;
     static DISCARD: std::sync::OnceLock<Option<Discard>> = std::sync::OnceLock::new();
     let discard = *DISCARD.get_or_init(|| {
         use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};

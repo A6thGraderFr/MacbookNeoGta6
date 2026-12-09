@@ -227,7 +227,7 @@ mod windows_gdi {
         cy: i32,
     }
 
-    #[link(name = "gdi32")]
+    #[cfg_attr(windows, link(name = "gdi32"))]
     unsafe extern "system" {
         fn CreateCompatibleDC(hdc: *mut c_void) -> *mut c_void;
         fn DeleteDC(hdc: *mut c_void) -> i32;

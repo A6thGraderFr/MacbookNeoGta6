@@ -109,7 +109,7 @@ fn bytes(base: usize, rva: usize, n: usize) -> Vec<u8> {
     unsafe { std::slice::from_raw_parts((base + rva) as *const u8, n) }.to_vec()
 }
 
-unsafe extern "C" fn look_entered(regs: *mut Regs) {
+unsafe extern "win64" fn look_entered(regs: *mut Regs) {
     // SAFETY: `callhook`'s saved volatile registers and stack return slot.
     let regs = unsafe { &mut *regs };
     let block = regs.rcx;
@@ -120,7 +120,7 @@ unsafe extern "C" fn look_entered(regs: *mut Regs) {
     regs.ret = AFTER.load(Ordering::Relaxed) as u64;
 }
 
-unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
+unsafe extern "win64" fn look_returned(_rax: u64, slot: *mut u64) {
     let Some((ret, block)) = LOOK_CALLS.with(|c| c.borrow_mut().pop()) else {
         std::process::abort();
     };

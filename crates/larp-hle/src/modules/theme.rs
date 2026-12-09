@@ -28,10 +28,10 @@ fn wants_dark(mode: Mode, apps_use_light_theme: Option<u32>) -> Option<bool> {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", larp_native))]
 pub(crate) use imp::{apply, apply_for_setting};
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", larp_native))]
 mod imp {
     use super::*;
     use windows_sys::Win32::Foundation::{HWND, LPARAM};

@@ -1,0 +1,16 @@
+[package]
+name = "larp-win32"
+description = "The Windows API under larp's own code in the native macOS build (no Wine): thunks into larp-native, and stand-ins for what it lacks."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[target.'cfg(all(unix, target_arch = "x86_64"))'.dependencies]
+larp-native.workspace = true
+libc.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

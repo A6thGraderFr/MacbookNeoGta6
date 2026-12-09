@@ -31,6 +31,10 @@ windows = { workspace = true, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+# The native macOS build's mapped files (`mapped.rs`).
+[target.'cfg(not(windows))'.dependencies]
+libc.workspace = true
+
 # D3D12 Memory Allocator (`d3d12ma/`, `build.rs`).
 [build-dependencies]
 cc = "1"

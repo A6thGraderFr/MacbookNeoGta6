@@ -10,6 +10,7 @@
 //! `PIXLoadLatestWinPixGpuCapturerLibrary` does. Nothing is loaded without
 //! the switch: the capturer hooks the device's calls.
 
+#[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -48,7 +49,10 @@ pub(crate) fn load() {
     };
     for name in ["WinPixGpuCapturer.dll", "WinPixTimingCapturer.dll"] {
         let path = folder.join(name);
+        #[cfg(windows)]
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        #[cfg(not(windows))]
+        let wide: Vec<u16> = path.to_string_lossy().encode_utf16().chain(Some(0)).collect();
         // SAFETY: a null-terminated path.
         let module = unsafe { LoadLibraryW(wide.as_ptr()) };
         if module.is_null() {

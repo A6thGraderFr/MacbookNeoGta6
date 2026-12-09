@@ -100,6 +100,35 @@ pub(crate) fn fd_of(o: &Object) -> i32 {
     }
 }
 
+/// A new handle for a duplicate of `fd`, named by the path the host gives
+/// for it; 0 if `fd` cannot be duplicated.
+pub(crate) fn handle_for_fd(fd: i32) -> usize {
+    // SAFETY: duplicates the caller's descriptor; the copy is the handle's.
+    let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
+    if copy < 0 {
+        return 0;
+    }
+    new_handle(Arc::new(Object::File(FileObject::new(copy, true, fd_path(copy), None))))
+}
+
+/// The path of the file open as `fd`, empty if the host does not say.
+#[cfg(target_os = "macos")]
+fn fd_path(fd: i32) -> String {
+    let mut buf = [0u8; libc::PATH_MAX as usize];
+    // SAFETY: `F_GETPATH` writes at most `PATH_MAX` bytes, NUL-terminated.
+    if unsafe { libc::fcntl(fd, libc::F_GETPATH, buf.as_mut_ptr()) } != 0 {
+        return String::new();
+    }
+    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    String::from_utf8_lossy(&buf[..len]).into_owned()
+}
+
+/// The path of the file open as `fd`, empty if the host does not say.
+#[cfg(not(target_os = "macos"))]
+fn fd_path(fd: i32) -> String {
+    std::fs::read_link(format!("/proc/self/fd/{fd}")).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
 /// The size of the file open as `fd`.
 pub(crate) fn file_size(fd: i32) -> Option<u64> {
     metadata(fd).ok().map(|m| m.len())

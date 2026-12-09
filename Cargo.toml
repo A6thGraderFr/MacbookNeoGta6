@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*"]
+# Vendored crates patched for macOS (see [patch.crates-io] below); not members.
+exclude = ["third_party"]
 
 [workspace.package]
 version = "0.1.0"
@@ -22,6 +24,7 @@ larp-pipeline = { path = "crates/larp-pipeline" }
 larp-game = { path = "crates/larp-game" }
 larp-tracy = { path = "crates/larp-tracy" }
 larp-native = { path = "crates/larp-native" }
+larp-win32 = { path = "crates/larp-win32" }
 
 # External crates
 anyhow = "1.0.104"
@@ -47,6 +50,9 @@ libc = "0.2.191"
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"
+# `--cfg larp_native` builds the native (no Wine) variant on Linux too, for testing the Win32
+# shim there; macOS always builds it.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(larp_native)'] }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
@@ -88,3 +94,14 @@ inherits = "release"
 # folder beside release and diag.
 [profile.tracy]
 inherits = "release"
+
+# Vendored for the native macOS build (third_party/README.md): `windows` without its
+# `#![cfg(windows)]`, pruned to the features larp uses; windows-core and windows-strings with
+# their Windows-only types (`PCWSTR`, `BSTR`, `HSTRING`...) on Unix too; windows-future, which
+# `windows` always depends on and which does not build for macOS, empty off Windows. The same
+# code as crates.io's on Windows.
+[patch.crates-io]
+windows-future = { path = "third_party/windows-future" }
+windows = { path = "third_party/windows" }
+windows-core = { path = "third_party/windows-core" }
+windows-strings = { path = "third_party/windows-strings" }

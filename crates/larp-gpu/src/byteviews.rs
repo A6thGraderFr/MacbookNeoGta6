@@ -52,7 +52,7 @@ struct Desc {
 const _: () = assert!(size_of::<Desc>() == size_of::<D3D12_SHADER_RESOURCE_VIEW_DESC>());
 
 type TryCreate =
-    unsafe extern "system" fn(*mut c_void, *mut c_void, *const Desc, D3D12_CPU_DESCRIPTOR_HANDLE) -> HRESULT;
+    unsafe extern "win64" fn(*mut c_void, *mut c_void, *const Desc, D3D12_CPU_DESCRIPTOR_HANDLE) -> HRESULT;
 
 /// The device as `ID3D12Device15`, with its `TryCreateShaderResourceView`.
 struct ByOffset {

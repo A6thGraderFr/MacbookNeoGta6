@@ -906,7 +906,7 @@ pub unsafe fn asking(manager: usize) {
     // not keep it.
     let changed = unsafe {
         let vtable = *(manager as *const usize);
-        let set: extern "system" fn(usize, usize) -> u8 =
+        let set: extern "win64" fn(usize, usize) -> u8 =
             std::mem::transmute(*((vtable + m.set_slot) as *const usize));
         set(manager, block as usize)
     };

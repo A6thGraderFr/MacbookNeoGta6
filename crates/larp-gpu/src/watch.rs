@@ -1511,7 +1511,7 @@ fn install_gap() {
     use windows_sys::Win32::System::Diagnostics::Debug::{
         AddVectoredExceptionHandler, EXCEPTION_CONTINUE_EXECUTION, EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS,
     };
-    unsafe extern "system" fn on_gap(info: *mut EXCEPTION_POINTERS) -> i32 {
+    unsafe extern "win64" fn on_gap(info: *mut EXCEPTION_POINTERS) -> i32 {
         // SAFETY: the system passes the exception being dispatched.
         let r = unsafe { &*(*info).ExceptionRecord };
         if r.ExceptionCode != EXCEPTION_ACCESS_VIOLATION as NTSTATUS || r.NumberParameters < 2 {
@@ -1559,7 +1559,7 @@ fn install_gap() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     // SAFETY: the handler only reads the spans and waits on them.
     ONCE.call_once(|| unsafe {
-        AddVectoredExceptionHandler(1, Some(on_gap));
+        AddVectoredExceptionHandler(1, Some(larp_core::callback!(on_gap)));
     });
 }
 
@@ -1742,7 +1742,7 @@ fn install() {
         AddVectoredExceptionHandler, EXCEPTION_CONTINUE_EXECUTION, EXCEPTION_CONTINUE_SEARCH,
         EXCEPTION_POINTERS,
     };
-    unsafe extern "system" fn on_write(info: *mut EXCEPTION_POINTERS) -> i32 {
+    unsafe extern "win64" fn on_write(info: *mut EXCEPTION_POINTERS) -> i32 {
         // SAFETY: the system passes the exception being dispatched.
         let r = unsafe { &*(*info).ExceptionRecord };
         const WRITE: usize = 1;
@@ -1804,7 +1804,7 @@ fn install() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     // SAFETY: the handler only touches our guard state and protections.
     ONCE.call_once(|| unsafe {
-        AddVectoredExceptionHandler(1, Some(on_write));
+        AddVectoredExceptionHandler(1, Some(larp_core::callback!(on_write)));
     });
 }
 
