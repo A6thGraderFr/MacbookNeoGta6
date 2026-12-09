@@ -1,0 +1,9 @@
+// everything.exe's resources: one name in two languages, and an integer id
+// of a type of its own. Compiled by llvm-rc (build.sh).
+
+LANGUAGE 9, 1
+GREETING RCDATA { "Hello from a resource" }
+101 TEXT { "an integer id, a custom type" }
+
+LANGUAGE 7, 1
+GREETING RCDATA { "Hallo aus einer Ressource" }

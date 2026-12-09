@@ -13,9 +13,10 @@
 //! cargo run -p larp-native --target x86_64-apple-darwin --example run -- crates/larp-native/tests/fixtures/hello.exe
 //! ```
 //!
-//! A program that imports a function larp-native does not have (another
-//! DLL's, say `user32.dll`'s) is refused before any of it runs, with the
-//! list of what is missing.
+//! DLLs of the program's own (not Windows') are loaded from its folder,
+//! their `DllMain` run before its code. A program that imports a function
+//! nothing provides (a system DLL larp-native lacks, say `user32.dll`'s)
+//! is refused before any of it runs, with the list of what is missing.
 
 #[cfg(all(unix, target_arch = "x86_64"))]
 fn main() -> std::process::ExitCode {
@@ -39,6 +40,10 @@ fn main() -> std::process::ExitCode {
     };
 
     let name = std::path::Path::new(&path).file_name().map_or(path.clone(), |n| n.to_string_lossy().into_owned());
+    // The program's own DLLs are looked for beside it, as on Windows.
+    if let Some(dir) = std::path::Path::new(&path).parent() {
+        larp_native::kernel32::add_dll_directory(if dir.as_os_str().is_empty() { std::path::Path::new(".") } else { dir });
+    }
     crt::set_command_line(&name, &rest.iter().map(String::as_str).collect::<Vec<_>>());
 
     let mut missing = Vec::new();

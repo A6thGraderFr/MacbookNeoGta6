@@ -164,6 +164,18 @@ fn read_u64(at: usize) -> u64 {
     unsafe { (at as *const u64).read_unaligned() }
 }
 
+/// `IMAGE_FILE_RELOCS_STRIPPED`: the image must be at its preferred base.
+const FILE_RELOCS_STRIPPED: u16 = 0x0001;
+
+/// Whether the image may be mapped away from its preferred base: it has
+/// base relocations, or it has none because nothing in it holds an
+/// address (a small DLL of position-independent code, which lld-link
+/// gives no `.reloc` section) and its header does not say they were
+/// stripped. Windows moves both kinds.
+fn relocatable(info: &ImageInfo) -> bool {
+    info.has_relocations || info.characteristics & FILE_RELOCS_STRIPPED == 0
+}
+
 /// The protection Windows gives a section of these characteristics
 /// (write-copy treated as read-write: the pages are private already).
 pub fn section_protection(characteristics: u32) -> u32 {
@@ -272,7 +284,8 @@ impl Image {
     /// Applies the image's base relocations for a move of `delta`.
     fn relocate(&self, bytes: &[u8], delta: u64) -> Result<(), ImageError> {
         let Some((rva, len)) = directory(bytes, dir::BASERELOC) else {
-            return Err(ImageError::Fixed(self.info.image_base));
+            // Nothing in it holds an address: it moves as it is.
+            return if relocatable(&self.info) { Ok(()) } else { Err(ImageError::Fixed(self.info.image_base)) };
         };
         let (start, end) = (self.base + rva as usize, self.base + rva as usize + len as usize);
         if rva as usize + len as usize > self.size {
@@ -427,11 +440,11 @@ fn reserve(info: &ImageInfo, size: usize, placement: Placement) -> Result<usize,
         Placement::Anywhere => placeholder(0)?,
         Placement::Preferred => match preferred.map(placeholder) {
             Some(Ok(base)) => base,
-            _ if info.has_relocations => placeholder(0)?,
+            _ if relocatable(info) => placeholder(0)?,
             _ => return Err(ImageError::Fixed(info.image_base)),
         },
     };
-    if (base as u64) != info.image_base && !info.has_relocations {
+    if (base as u64) != info.image_base && !relocatable(info) {
         let _ = vm::release(base);
         return Err(ImageError::Fixed(info.image_base));
     }

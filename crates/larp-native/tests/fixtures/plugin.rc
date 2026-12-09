@@ -1,0 +1,4 @@
+// plugin.dll's resource. Compiled by llvm-rc (build.sh).
+
+LANGUAGE 9, 1
+PLUGINDATA RCDATA { "data inside plugin.dll" }
