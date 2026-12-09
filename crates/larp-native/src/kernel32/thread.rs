@@ -411,6 +411,16 @@ fn apply_host_priority(p: HostPriority) {
 
 /// Applies the calling thread's Windows priority to the host if it changed
 /// since it last did: at its start, and at each wait and sleep.
+/// Runs one of our own service threads (the timer service, the thread
+/// pool's waits) at the priority of the title's most urgent threads: on a
+/// Mac, QoS user-interactive, on the performance cores, whose timers macOS
+/// gives the least slack (it lets low-QoS threads' timers drift, to batch
+/// wake-ups and save power), so the title's timers and waits fire on time.
+pub(crate) fn service_thread_priority() {
+    current_state().priority.store(THREAD_PRIORITY_HIGHEST, Ordering::Relaxed);
+    settle_priority();
+}
+
 pub(crate) fn settle_priority() {
     let state = current_state();
     let priority = state.priority.load(Ordering::Relaxed);

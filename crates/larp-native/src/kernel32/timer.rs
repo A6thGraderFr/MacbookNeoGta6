@@ -62,6 +62,7 @@ pub(crate) fn cancel(id: u64) -> bool {
 }
 
 fn run_service() {
+    super::thread::service_thread_priority();
     let mut s = service();
     loop {
         let Some(&(due, id)) = s.due.keys().next() else {

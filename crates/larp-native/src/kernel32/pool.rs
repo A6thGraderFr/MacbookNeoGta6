@@ -659,6 +659,7 @@ unsafe extern "win64" fn SetThreadpoolWaitEx(handle: usize, target: usize, timeo
     // SAFETY: the caller's due time.
     let ms = unsafe { due_ms(timeout) };
     let spawned = std::thread::Builder::new().name("title wait".into()).spawn(move || {
+        super::thread::service_thread_priority();
         let r = wait(&[target, cancel], false, ms, false);
         if r != WAIT_OBJECT_0 && r != WAIT_TIMEOUT {
             return; // stopped, or the wait failed
@@ -803,6 +804,7 @@ unsafe extern "win64" fn RegisterWaitForSingleObject(
     });
     let handle = into_handle(r.clone());
     let spawned = std::thread::Builder::new().name("title wait".into()).spawn(move || {
+        super::thread::service_thread_priority();
         loop {
             let result = wait(&[target.clone(), r.cancel.clone()], false, ms, false);
             if result != WAIT_OBJECT_0 && result != WAIT_TIMEOUT {

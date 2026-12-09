@@ -586,3 +586,192 @@ fn fls_callbacks_run_when_a_slot_is_freed() {
         free(again);
     }
 }
+
+#[test]
+fn windows_priorities_become_mac_qos_classes() {
+    use super::thread::{HostPriority, host_priority};
+    // Above normal and up: the performance cores, first in line.
+    assert_eq!(host_priority(15, false), HostPriority::Interactive);
+    assert_eq!(host_priority(2, false), HostPriority::Interactive);
+    // Normal threads: the performance cores.
+    assert_eq!(host_priority(1, false), HostPriority::Initiated);
+    assert_eq!(host_priority(0, false), HostPriority::Initiated);
+    // Below normal may use either kind of core; lowest and idle, and any
+    // thread in background mode, the efficiency cores.
+    assert_eq!(host_priority(-1, false), HostPriority::Utility);
+    assert_eq!(host_priority(-2, false), HostPriority::Background);
+    assert_eq!(host_priority(-15, false), HostPriority::Background);
+    assert_eq!(host_priority(2, true), HostPriority::Background);
+}
+
+/// What macOS really gave the thread, after `SetThreadPriority`.
+#[test]
+#[cfg(target_os = "macos")]
+fn a_thread_runs_at_the_qos_its_priority_asks_for() {
+    unsafe extern "C" {
+        // <pthread/qos.h>; the libc crate does not have it.
+        fn qos_class_self() -> libc::qos_class_t;
+    }
+    let qos = with_teb(|| {
+        let set = k32!("SetThreadPriority": fn(usize, i32) -> i32);
+        // SAFETY: plain calls on the calling thread.
+        let read = || unsafe { qos_class_self() };
+        let mut seen = Vec::new();
+        for priority in [2, 0, -1, -2, 0x1_0000, 0x2_0000] {
+            // SAFETY: as above.
+            assert_eq!(unsafe { set(super::CURRENT_THREAD, priority) }, 1);
+            // As numbers: the libc crate's enum has no `PartialEq`.
+            seen.push(read() as u32);
+        }
+        seen
+    });
+    use libc::qos_class_t::*;
+    assert_eq!(
+        qos,
+        [
+            QOS_CLASS_USER_INTERACTIVE,
+            QOS_CLASS_USER_INITIATED,
+            QOS_CLASS_UTILITY,
+            QOS_CLASS_BACKGROUND,
+            QOS_CLASS_BACKGROUND,
+            QOS_CLASS_USER_INITIATED
+        ]
+        .map(|q| q as u32)
+    );
+}
+
+#[test]
+fn completion_ports_queue_packets_and_time_out() {
+    let create = k32!("CreateIoCompletionPort": fn(usize, usize, usize, u32) -> usize);
+    let post = k32!("PostQueuedCompletionStatus": fn(usize, u32, usize, usize) -> i32);
+    let get = k32!("GetQueuedCompletionStatus": fn(usize, *mut u32, *mut usize, *mut usize, u32) -> i32);
+    let close = k32!("CloseHandle": fn(usize) -> i32);
+    let (sum, timed_out, error, abandoned) = with_teb(move || {
+        // SAFETY: plain calls with our own out parameters.
+        unsafe {
+            let port = create(super::INVALID_HANDLE_VALUE, 0, 0, 0);
+            assert_ne!(port, 0);
+            let posters: Vec<_> = (0..4usize)
+                .map(|t| {
+                    std::thread::spawn(move || {
+                        for i in 0..25 {
+                            assert_eq!(post(port, 1, t * 25 + i, 0), 1);
+                        }
+                    })
+                })
+                .collect();
+            let (mut bytes, mut key, mut overlapped, mut sum) = (0u32, 0usize, 0usize, 0);
+            for _ in 0..100 {
+                assert_eq!(get(port, &mut bytes, &mut key, &mut overlapped, 5000), 1);
+                sum += key;
+            }
+            posters.into_iter().for_each(|p| p.join().unwrap());
+            let timed_out = get(port, &mut bytes, &mut key, &mut overlapped, 0) == 0 && overlapped == 0;
+            let error = last_error();
+            // A thread waiting on a port that is closed stops waiting.
+            let waiter = std::thread::spawn(move || {
+                let teb = crate::teb::attach().expect("a TEB");
+                let (mut b, mut k, mut o) = (0u32, 0usize, 0usize);
+                let ok = get(port, &mut b, &mut k, &mut o, 10_000);
+                let e = last_error();
+                drop(teb);
+                (ok, e)
+            });
+            std::thread::sleep(Duration::from_millis(100));
+            close(port);
+            (sum, timed_out, error, waiter.join().unwrap())
+        }
+    });
+    assert_eq!(sum, (0..100).sum::<usize>());
+    assert!(timed_out);
+    assert_eq!(error, error::WAIT_TIMEOUT);
+    assert_eq!(abandoned, (0, error::ABANDONED_WAIT_0));
+}
+
+#[test]
+fn file_mappings_share_memory_between_views() {
+    let create = k32!("CreateFileMappingW": fn(usize, usize, u32, u32, u32, *const u16) -> usize);
+    let open = k32!("OpenFileMappingW": fn(u32, i32, *const u16) -> usize);
+    let map = k32!("MapViewOfFile": fn(usize, u32, u32, u32, usize) -> *mut u8);
+    let unmap = k32!("UnmapViewOfFile": fn(*mut u8) -> i32);
+    // SAFETY: our own mapping and views.
+    with_teb(move || unsafe {
+        let name = w("Local\\larp-test-mapping");
+        let mapping = create(super::INVALID_HANDLE_VALUE, 0, 0x04, 0, 1 << 20, name.as_ptr());
+        assert_ne!(mapping, 0);
+        let again = open(0xf001f, 0, name.as_ptr());
+        assert_ne!(again, 0, "found by name");
+        let (a, b) = (map(mapping, 0xf001f, 0, 0, 0), map(again, 0x4, 0, 0x1_0000, 0));
+        assert!(!a.is_null() && !b.is_null() && a != b);
+        a.add(0x1_0000 + 5).write(42);
+        assert_eq!(b.add(5).read(), 42, "two views, one memory");
+        assert!(map(mapping, 0x4, 0, 0x1000, 0).is_null(), "views start on 64 KiB");
+        assert_eq!(last_error(), error::MAPPED_ALIGNMENT);
+        assert_eq!(unmap(a), 1);
+        assert_eq!(unmap(b), 1);
+    });
+}
+
+#[test]
+fn thread_pool_work_and_timer_queues_run_callbacks() {
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+    unsafe extern "win64" fn work(_instance: usize, context: usize, _work: usize) {
+        RAN.fetch_add(context, Ordering::SeqCst);
+    }
+    unsafe extern "win64" fn tick(context: usize, fired: u8) {
+        assert_eq!(fired, 1);
+        RAN.fetch_add(context, Ordering::SeqCst);
+    }
+    let create_work = k32!("CreateThreadpoolWork": fn(usize, usize, usize) -> usize);
+    let submit = k32!("SubmitThreadpoolWork": fn(usize));
+    let wait_work = k32!("WaitForThreadpoolWorkCallbacks": fn(usize, i32));
+    let close_work = k32!("CloseThreadpoolWork": fn(usize));
+    let create_timer = k32!("CreateTimerQueueTimer": fn(*mut usize, usize, usize, usize, u32, u32, u32) -> i32);
+    let delete_timer = k32!("DeleteTimerQueueTimer": fn(usize, usize, usize) -> i32);
+    let (after_work, after_timer) = with_teb(move || {
+        // SAFETY: our own callbacks and objects.
+        unsafe {
+            let w = create_work(work as *const () as usize, 1, 0);
+            for _ in 0..50 {
+                submit(w);
+            }
+            wait_work(w, 0);
+            close_work(w);
+            let after_work = RAN.load(Ordering::SeqCst);
+            let mut timer = 0;
+            assert_eq!(create_timer(&mut timer, 0, tick as *const () as usize, 1000, 1, 2, 0), 1);
+            let start = Instant::now();
+            while RAN.load(Ordering::SeqCst) < 3000 && start.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            // INVALID_HANDLE_VALUE: wait for a running callback to end.
+            assert_eq!(delete_timer(0, timer, super::INVALID_HANDLE_VALUE), 1);
+            (after_work, RAN.load(Ordering::SeqCst))
+        }
+    });
+    assert_eq!(after_work, 50);
+    assert!(after_timer >= 3050, "the periodic timer fired 3 times or more: {after_timer}");
+}
+
+#[test]
+fn alertable_waits_run_queued_apcs() {
+    static GOT: AtomicUsize = AtomicUsize::new(0);
+    unsafe extern "win64" fn apc(data: usize) {
+        GOT.store(data, Ordering::SeqCst);
+    }
+    let queue = k32!("QueueUserAPC": fn(usize, usize, usize) -> u32);
+    let sleep_ex = k32!("SleepEx": fn(u32, i32) -> u32);
+    let (plain, alertable) = with_teb(move || {
+        // SAFETY: our own APC, queued for the calling thread.
+        unsafe {
+            assert_ne!(queue(apc as *const () as usize, super::CURRENT_THREAD, 77), 0);
+            // A wait that is not alertable leaves it queued.
+            let plain = sleep_ex(1, 0);
+            let before = GOT.load(Ordering::SeqCst);
+            (plain + before as u32, sleep_ex(u32::MAX, 1))
+        }
+    });
+    assert_eq!(plain, 0, "not run by a plain wait");
+    assert_eq!(alertable, 0xc0, "WAIT_IO_COMPLETION");
+    assert_eq!(GOT.load(Ordering::SeqCst), 77);
+}

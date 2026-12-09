@@ -4,7 +4,7 @@
 //! atomic operation on the program's structure and parks on its address
 //! ([`super::park`]) only when it has to wait.
 
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
 
 use super::park;
@@ -140,11 +140,41 @@ unsafe extern "win64" fn InitializeSRWLock(lock: *mut usize) {
     srw(lock).store(0, Ordering::Relaxed);
 }
 
+/// How many times a contended SRW lock is re-checked before its thread
+/// sleeps. Windows' SRW locks spin too: a lock held for a few hundred
+/// cycles is cheaper to wait out on another core than to sleep and be
+/// woken for (a few microseconds each way, more where Rosetta translates
+/// the system calls). Not on a single processor, where the holder cannot
+/// run while we spin.
+const SRW_SPINS: u32 = 1024;
+
+/// Spins until `free()` or the spin budget is spent; whether it got free.
+fn spin_until(free: impl Fn() -> bool) -> bool {
+    static MULTIPROCESSOR: OnceLock<bool> = OnceLock::new();
+    if !*MULTIPROCESSOR.get_or_init(|| super::system::processors() > 1) {
+        return free();
+    }
+    for _ in 0..SRW_SPINS {
+        if free() {
+            return true;
+        }
+        std::hint::spin_loop();
+    }
+    false
+}
+
 unsafe extern "win64" fn AcquireSRWLockExclusive(lock: *mut usize) {
     let word = srw(lock);
+    let mut spun = false;
     loop {
         if word.compare_exchange_weak(0, EXCLUSIVE, Ordering::Acquire, Ordering::Relaxed).is_ok() {
             return;
+        }
+        if !spun {
+            spun = true;
+            if spin_until(|| word.load(Ordering::Relaxed) == 0) {
+                continue;
+            }
         }
         park::wait(lock as usize, || word.load(Ordering::SeqCst) != 0, None);
     }
@@ -161,6 +191,7 @@ unsafe extern "win64" fn ReleaseSRWLockExclusive(lock: *mut usize) {
 
 unsafe extern "win64" fn AcquireSRWLockShared(lock: *mut usize) {
     let word = srw(lock);
+    let mut spun = false;
     loop {
         let now = word.load(Ordering::Relaxed);
         if now & EXCLUSIVE == 0 {
@@ -168,6 +199,12 @@ unsafe extern "win64" fn AcquireSRWLockShared(lock: *mut usize) {
                 return;
             }
             continue;
+        }
+        if !spun {
+            spun = true;
+            if spin_until(|| word.load(Ordering::Relaxed) & EXCLUSIVE == 0) {
+                continue;
+            }
         }
         park::wait(lock as usize, || word.load(Ordering::SeqCst) & EXCLUSIVE != 0, None);
     }
