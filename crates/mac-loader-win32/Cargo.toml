@@ -12,5 +12,9 @@ mac-loader-native.workspace = true
 libc.workspace = true
 tracing.workspace = true
 
+# The game window over AppKit (`src/window/appkit.rs`).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+
 [lints]
 workspace = true

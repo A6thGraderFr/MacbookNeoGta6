@@ -8,13 +8,16 @@ Windows platform the title's code expects by itself, on POSIX.
 **State (10 December 2026): Mac-Loader itself builds as a macOS program.** Every crate builds
 for `x86_64-apple-darwin`, and the loader's own Windows calls (175 symbols) are answered by
 `crates/mac-loader-win32`: 73 forwarded to `mac-loader-native` through a thunk that moves the
-arguments from the C convention to Windows', 94 stand-ins that return each function's failure,
-and 8 written for macOS (`ReadProcessMemory` over `mach_vm_read_overwrite`, and friends).
-`mac-loader run` maps a program and binds every import with no Wine, on Linux and on an Apple
-silicon Mac (CI, `c9f9c7d`: linked as a Mach-O x86-64 executable, run under Rosetta); all 419
-tests of the workspace pass in the native build on Linux. There is no picture: Direct3D 12 and DXGI are
-stand-ins until the Metal backend lands. How it works and what was checked: `HANDOFF.md`,
-"This round: Mac-Loader itself, as a macOS program".
+arguments from the C convention to Windows', 67 stand-ins that return each function's failure,
+and 35 written for macOS (`ReadProcessMemory` over `mach_vm_read_overwrite`, the keyboard, and
+the game window over AppKit with a `CAMetalLayer`). `mac-loader run` maps a program and binds
+every import with no Wine, on Linux and on an Apple silicon Mac (CI, `c9f9c7d`: linked as a
+Mach-O x86-64 executable, run under Rosetta); all 432 tests of the workspace pass in the native
+build on Linux. There is no picture yet: Mac-Loader is writing the Metal backend (Direct3D 12
+and DXGI over Metal, under the GPU layer), and its first step, the game window, is done; until
+the device lands, Direct3D 12 and DXGI are stand-ins. How it works and what was checked:
+`HANDOFF.md`, "This round: Mac-Loader itself, as a macOS program", "The game window on macOS"
+and "The Metal backend: the plan".
 
 **State of the runtime (9 December 2026): the bottom layers, the title's C runtime and the Windows API
 (`kernel32`) exist and are tested; Windows programs run natively; the game does not yet.**

@@ -286,6 +286,10 @@ pub fn run(
     }));
     // SAFETY: imports are bound; from here on we run title code.
     let main = unsafe { Arc::new(image).spawn_main(dlls, mac_loader_hle::modules::placement::title_thread)? };
+    // On macOS the windows live on this, the main thread (AppKit's rule): it runs their
+    // events, and makes the windows the title's threads ask for, until the title ends.
+    #[cfg(target_os = "macos")]
+    mac_loader_win32::window::run_main_loop(&|| main.is_finished());
     let code = main
         .join()
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;

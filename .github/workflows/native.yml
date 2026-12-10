@@ -127,3 +127,9 @@ jobs:
           out=$(MAC_LOADER_SHADER_REPLACE=target/no-shaders perl -e 'alarm 120; exec @ARGV' "$bin" run --execute crates/mac-loader-native/tests/fixtures/hello.exe 2>&1 || true)
           echo "$out" | tail -40
           echo "$out" | grep -q "reserved low-4GiB cushion" || { echo "::error::no cushion below 4 GiB for the title's 32-bit allocations"; exit 1; }
+      - name: Make the game window on the Mac (AppKit, a Metal layer)
+        # Allowed to fail until it has been seen to work on the runner's desktop.
+        continue-on-error: true
+        run: |
+          cargo build -p mac-loader-win32 --target x86_64-apple-darwin --example window
+          perl -e 'alarm 60; exec @ARGV' target/x86_64-apple-darwin/debug/examples/window
