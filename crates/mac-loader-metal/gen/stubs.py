@@ -31,8 +31,6 @@ OBJECTS = [
     ("Factory", ["IDXGIObject", "IDXGIFactory", "IDXGIFactory1", "IDXGIFactory2", "IDXGIFactory3", "IDXGIFactory4",
                  "IDXGIFactory5", "IDXGIFactory6"]),
     ("Adapter", ["IDXGIObject", "IDXGIAdapter", "IDXGIAdapter1", "IDXGIAdapter2", "IDXGIAdapter3", "IDXGIAdapter4"]),
-    ("Output", ["IDXGIObject", "IDXGIOutput", "IDXGIOutput1", "IDXGIOutput2", "IDXGIOutput3", "IDXGIOutput4",
-                "IDXGIOutput5", "IDXGIOutput6"]),
     ("SwapChain", ["IDXGIObject", "IDXGIDeviceSubObject", "IDXGISwapChain", "IDXGISwapChain1", "IDXGISwapChain2",
                    "IDXGISwapChain3", "IDXGISwapChain4"]),
     ("Device", ["ID3D12Object", "ID3D12Device"] + ["ID3D12Device%d" % i for i in range(1, 15)]),
@@ -44,8 +42,9 @@ OBJECTS = [
     ("DescriptorHeap", ["ID3D12Object", "ID3D12DeviceChild", "ID3D12Pageable", "ID3D12DescriptorHeap"]),
     ("Resource", ["ID3D12Object", "ID3D12DeviceChild", "ID3D12Pageable", "ID3D12Resource", "ID3D12Resource1",
                   "ID3D12Resource2"]),
-    ("Heap", ["ID3D12Object", "ID3D12DeviceChild", "ID3D12Pageable", "ID3D12Heap", "ID3D12Heap1"]),
 ]
+# Still to come: ("Heap", [..., "ID3D12Heap", "ID3D12Heap1"]) with M3's placed resources, and ("Output",
+# ["IDXGIObject", "IDXGIOutput", ..., "IDXGIOutput6"]) with the screen's modes and HDR.
 
 # What a method no object defines answers, by interface and name, where the plain failure would be wrong: names and
 # private data are accepted and dropped (the GPU layer names everything it makes), and every child gives its device.
@@ -67,6 +66,9 @@ def traits():
     found = {}
     for module, path in SOURCES.items():
         text = open(path).read()
+        # A trait that adds no method is one line: `pub trait ID3D12Pageable_Impl: ID3D12DeviceChild_Impl {}`.
+        for m in re.finditer(r"^pub trait (\w+)_Impl: [^{\n]*\{\}$", text, re.M):
+            found[m.group(1)] = []
         for m in re.finditer(r"^pub trait (\w+)_Impl: [^{]*\{\n(.*?)^\}", text, re.S | re.M):
             methods = []
             for line in m.group(2).splitlines():

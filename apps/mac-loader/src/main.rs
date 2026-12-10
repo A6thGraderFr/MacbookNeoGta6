@@ -177,6 +177,12 @@ fn main() -> Result<()> {
         mac_loader_native::teb::register_dll_entry(notify, notify);
     }
     mac_loader_core::logging::init();
+    // The GPU's front door (`D3D12CreateDevice`, `CreateDXGIFactory2`) answered by D3D12 over
+    // Metal. Nothing is asked of Metal until the GPU layer makes its device.
+    #[cfg(not(windows))]
+    if !mac_loader_metal::install() && cfg!(target_os = "macos") {
+        tracing::error!("the Metal backend could not be installed");
+    }
     mac_loader_tracy::thread_name("mac-loader-main");
     mac_loader_tracy::wait_for_profiler();
     let cli = Cli::parse();

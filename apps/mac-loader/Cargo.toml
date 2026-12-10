@@ -27,6 +27,8 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_
 [target.'cfg(not(windows))'.dependencies]
 mac-loader-win32.workspace = true
 mac-loader-native.workspace = true
+# The GPU: D3D12 and DXGI over Metal (installed at start-up on a Mac).
+mac-loader-metal.workspace = true
 
 [features]
 # Debug-level logs and the debugging switches (frame capture, stack dumps,

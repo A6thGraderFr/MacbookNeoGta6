@@ -6,7 +6,9 @@ name: Native port
 # and as an x86-64 macOS program under Rosetta on an Apple silicon runner,
 # which is how it runs on the Mac. Then builds mac-loader itself as a macOS
 # program over it (crates/mac-loader-win32), runs it on the test programs and
-# keeps the binary as an artifact (`mac-loader-macos-native`).
+# keeps the binary as an artifact (`mac-loader-macos-native`), and on the
+# Mac tries the game window and the Metal backend (D3D12 and DXGI over
+# Metal, crates/mac-loader-metal): its tests and a frame cleared and shown.
 #
 # Once per commit, on main: each run asks GitHub for an Apple silicon
 # runner, and those are scarce (a job no runner takes is cancelled and the
@@ -133,3 +135,14 @@ jobs:
         run: |
           cargo build -p mac-loader-win32 --target x86_64-apple-darwin --example window
           perl -e 'alarm 60; exec @ARGV' target/x86_64-apple-darwin/debug/examples/window
+      - name: Test the Metal backend under Rosetta (mac-loader-metal)
+        # Allowed to fail until it has been seen on the runner's GPU (a virtual one);
+        # each test that needs the GPU says so and passes where Metal finds none.
+        continue-on-error: true
+        run: cargo test -p mac-loader-metal --target x86_64-apple-darwin
+      - name: Clear a frame and show it on the Mac (D3D12 over Metal)
+        # Allowed to fail until it has been seen to work on the runner's desktop.
+        continue-on-error: true
+        run: |
+          cargo build -p mac-loader-metal --target x86_64-apple-darwin --example clear
+          perl -e 'alarm 60; exec @ARGV' target/x86_64-apple-darwin/debug/examples/clear
