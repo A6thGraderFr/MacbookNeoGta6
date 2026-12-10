@@ -70,7 +70,7 @@ with or endorsed by any game developer or publisher.
 | 🧪 **Tests** | ✅ **419 passing, 0 failing** across the whole workspace in the native build. |
 | 🎨 **Graphics (Metal)** | ⏳ Being written separately. Direct3D 12 and DXGI are placeholders that answer "not implemented". |
 | ⌨️ **Keyboard** | ✅ **New:** read from macOS itself (Quartz). The default keys drive the title's stand-in pad: WASD move, I/J/K/L look, Enter and Backspace for A and B ([controls](#%EF%B8%8F-controls-on-the-mac)). |
-| 🧱 **The title's low memory** | ✅ **New:** the program keeps one page of page zero instead of macOS' 4 GiB, so the title's 32-bit allocations have room. CI checks both. |
+| 🧱 **The title's low memory** | ✅ **New, and seen on a Mac:** the program keeps one page of page zero instead of macOS' 4 GiB, so the title's 32-bit allocations have room. On the Apple silicon CI runner its 512 MiB cushion was reserved below 4 GiB, and a program's start-up ran (`run --execute`) for the first time on a Mac. |
 | 🎮 **Controllers, a window, fonts** | ⏳ Stand-ins: no window, no controller, no system font yet. |
 | 🪟 **Windows** | ❌ No longer a target. Mac-Loader is Mac only; the Windows build is not made or tested any more. |
 

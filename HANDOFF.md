@@ -108,6 +108,11 @@ The commits: `204b396` (the loader as a native macOS program, before the rename)
 >   must log the cushion.
 > - The counts are now **73 forwarded, 88 stand-ins, 14 written here**, and **427 tests** across
 >   the workspace pass (the keyboard adds 8).
+> - ✅ **Seen on the Mac (CI, `a0ec62e`):** `otool` shows `__PAGEZERO vmsize 0x1000`, and macOS
+>   and Rosetta run the binary laid out that way. `run --execute hello.exe` ran on a Mac for the
+>   first time: settings, the controller search, `xmem: reserved low-4GiB cushion ... at=0x6ef0000
+>   size_mb=512`, thread placement, then the hook search, where a test program stops. The shim's
+>   12 tests (the keyboard's included) and the runtime's 92 + 5 passed there too.
 
 ## 🧭 Where everything stands
 
@@ -441,11 +446,8 @@ Tests that failed along the way, and their fixes:
   but `run` without `--execute` reaches little of the code they speed up.
 - **The loader's threads on a Mac.** They get TEBs from the slow path. The title's threads get
   thread notifications. Both are tested on Linux only.
-- **Low memory, on the Mac.** The binary is now linked with one page of page zero
-  (`apps/mac-loader/build.rs`). The Mac CI job checks `otool`'s `__PAGEZERO` and runs
-  `run --execute`, whose log must show `reserved low-4GiB cushion`. Before the flag, that line
-  would have been missing on a Mac: the reservation fails quietly. The first CI run with the
-  flag is the first time macOS and Rosetta run a binary laid out this way.
+- ~~**Low memory, on the Mac.**~~ ✅ Seen at `a0ec62e`: one page of `__PAGEZERO`, and the
+  512 MiB cushion reserved below 4 GiB (at `0x6ef0000`) under Rosetta.
 - **The keyboard on a real Mac.** Its table and plumbing are tested on Linux. Whether Quartz
   needs Input Monitoring for `CGEventSourceKeyState`, and the keys under Rosetta, can only be
   seen on a Mac with someone typing.
@@ -985,6 +987,9 @@ the reasoning behind each change, what was checked and how. The newest section i
   `reserved low-4GiB cushion` line (Linux with `timeout`, the Mac with perl's `alarm`). The
   Mac job also requires a one-page `__PAGEZERO` from `otool -l`. That step comes after the
   binary is kept, so a failure still leaves the download.
+- **On the Mac (CI, Native port run of `a0ec62e`):** both jobs passed. `__PAGEZERO vmsize
+  0x1000`; `run --execute hello.exe` reached the hook search with the cushion at `0x6ef0000`
+  (512 MiB); shim 12 of 12, runtime 92 + 5.
 - **Tests:** 427 of 427 across the workspace in the native build on Linux (the keyboard's 8
   new); clippy clean for the shim on Linux and `x86_64-apple-darwin`; `cargo check` of the
   program for `x86_64-apple-darwin` clean.
