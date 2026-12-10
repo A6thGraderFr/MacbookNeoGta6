@@ -53,10 +53,13 @@ pub fn on_wine() -> bool {
     wine_host().is_some()
 }
 
-/// Whether the layer runs under Wine on macOS: the D3D12 device is then a
-/// translation to Metal on the Mac's GPU, and its memory is unified.
+/// Whether the layer runs on macOS: natively (Mac-Loader built for macOS,
+/// the D3D12 device Mac-Loader's own over Metal) or under Wine on macOS
+/// (the device a translation to Metal, D3DMetal). Either way the device is
+/// the Mac's GPU and its memory is unified, and the Mac defaults apply
+/// ([`mac_defaults`]).
 pub fn on_macos() -> bool {
-    wine_host().is_some_and(WineHost::is_macos)
+    cfg!(target_os = "macos") || wine_host().is_some_and(WineHost::is_macos)
 }
 
 /// `MAC_LOADER_MAC_DEFAULTS=0` keeps every default as it is on a PC even on a
@@ -70,6 +73,17 @@ pub fn mac_defaults() -> bool {
         _ => on_macos(),
     })
 }
+
+/// The priority for one of our own threads whose work nothing waits for
+/// (writing pipeline blobs, walking the memory map): `pc` on a PC, and the
+/// lowest on a Mac, which mac-loader-native makes QoS background: the
+/// efficiency cores only, and its disk reads and writes behind the
+/// title's streaming.
+pub fn helper_priority(pc: THREAD_PRIORITY) -> THREAD_PRIORITY {
+    if mac_defaults() { windows::Win32::System::Threading::THREAD_PRIORITY_LOWEST } else { pc }
+}
+
+use windows::Win32::System::Threading::THREAD_PRIORITY;
 
 /// Sleeps for `wait`, to the microsecond where the host allows it.
 ///

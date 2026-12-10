@@ -494,7 +494,10 @@ static RAISED: AtomicU64 = AtomicU64::new(0);
 /// asked for is never taken at the lowest priority ([`workers`]); this is
 /// for what was taken before the ask. The worker may have gone on to its
 /// next pipeline meanwhile, which then has the raise; it sets its own
-/// priority again before the one after ([`WORKER_RAISED`]).
+/// priority again before the one after ([`WORKER_RAISED`]). On a Mac the
+/// raise is a QoS override, at once (mac-loader-native's
+/// `SetThreadPriority` on another thread): the worker moves off the
+/// efficiency cores in the middle of its compile.
 fn raise_maker(p: &Pending) {
     let maker = p.maker.load(Ordering::Relaxed);
     let Some(i) = maker.checked_sub(1) else { return };
@@ -518,6 +521,38 @@ fn raise_maker(p: &Pending) {
              (the first)"
         );
     }
+}
+
+/// A pipeline worker's priority for its next pipeline: below the title's
+/// own threads (loading, recording) as a rule, and lowest for the rest
+/// after a `drawn` hold (`low`), beside the title's world. On a Mac
+/// (`mac`, [`crate::platform::mac_defaults`]) these are its cores, through
+/// mac-loader-native's quality-of-service classes: the lowest is QoS
+/// background, the four efficiency cores of a MacBook Neo's A18 Pro and
+/// none of the two performance cores, which the title's own threads keep;
+/// below normal is QoS utility, either kind. While the title waits for the
+/// workers (`title_waits`: held at its menu, [`holding_input`], or at its
+/// render phases, [`wait_until_all_made`]) its own threads have little to
+/// do, and a Mac's workers run at the title's own priority instead (QoS
+/// user-initiated, the performance cores first): there the pipelines are
+/// what the player waits for. A draw that waits for a pipeline a low worker
+/// makes raises that worker at once ([`raise_maker`]: a QoS override on a
+/// Mac).
+fn worker_priority(low: bool, mac: bool, title_waits: bool) -> windows::Win32::System::Threading::THREAD_PRIORITY {
+    use windows::Win32::System::Threading::{THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_NORMAL};
+    if low {
+        THREAD_PRIORITY_LOWEST
+    } else if mac && title_waits {
+        THREAD_PRIORITY_NORMAL
+    } else {
+        THREAD_PRIORITY_BELOW_NORMAL
+    }
+}
+
+/// Whether the title waits for the pipeline workers: held at its menu
+/// ([`holding_input`]) or at its render phases ([`wait_until_all_made`]).
+fn title_waits() -> bool {
+    HOLD.load(Ordering::Relaxed) || AT_PHASES.load(Ordering::Relaxed)
 }
 
 /// What a pipeline worker makes ([`role`]).
@@ -1666,8 +1701,21 @@ fn worker_count() -> usize {
     // On AMD the default is at most 8: the driver's compiler (amdxc64) crashes under parallel
     // load (gamingwithhomie/larp #208, v1.1.12-amd); MAC_LOADER_PRELOAD_THREADS still wins.
     let workers = if env_val.is_none() && mac_loader_shader::emit::host_is_amd_now() { workers.min(8) } else { workers };
+    // On a Mac every core by default: the title waits at its menu while the
+    // workers make what it asked for, at its own priority there
+    // ([`worker_priority`]), and a MacBook Neo has six (two performance, four
+    // efficiency) where three quarters would leave one or two idle. After a
+    // `drawn` hold all but the foreground worker and the background ones
+    // leave ([`role`]).
+    let workers = if env_val.is_none() && crate::platform::mac_defaults() { mac_workers(logical) } else { workers };
     tracing::info!(workers, "host pipeline workers: started");
     workers
+}
+
+/// The workers on a Mac by default ([`worker_count`]): every logical
+/// processor, 2 to 24.
+fn mac_workers(logical: usize) -> usize {
+    logical.clamp(2, 24)
 }
 
 /// Starts the workers ([`worker_count`]) on first use.
@@ -1682,12 +1730,15 @@ fn workers() -> bool {
                 .spawn(move || {
                     use windows::Win32::System::Threading::{
                         GetCurrentThread, GetCurrentThreadId, OpenThread, SetThreadPriority,
-                        THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_LOWEST, THREAD_SET_LIMITED_INFORMATION,
+                        THREAD_SET_LIMITED_INFORMATION,
                     };
-                    // Below the title's own threads (loading, recording).
+                    let mac = crate::platform::mac_defaults();
+                    // Below the title's own threads (loading, recording);
+                    // on a Mac at the title's own while it waits ([`worker_priority`]).
+                    let mut set = worker_priority(false, mac, title_waits());
                     // SAFETY: a plain call on our own thread.
                     unsafe {
-                        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                        let _ = SetThreadPriority(GetCurrentThread(), set);
                     }
                     // A handle a title thread that waits can raise this one
                     // by ([`raise_maker`]); kept open for the process's life.
@@ -1699,9 +1750,9 @@ fn workers() -> bool {
                         }
                     }
                     // Lower still for the rest after a `drawn` hold, beside
-                    // the title's world ([`hold_drawn`]); `None` once a title
-                    // thread raised it ([`WORKER_RAISED`]).
-                    let mut lowest = Some(false);
+                    // the title's world ([`hold_drawn`]); set again after a
+                    // title thread raised it ([`WORKER_RAISED`]).
+                    let mut raised = false;
                     loop {
                         let asked = Instant::now();
                         let Some((p, of_rest)) = next(i, workers) else {
@@ -1711,11 +1762,12 @@ fn workers() -> bool {
                         };
                         let low = of_rest && DRAWN_RELEASED.load(Ordering::Relaxed);
                         if WORKER_RAISED.get(i).is_some_and(|r| r.swap(false, Ordering::Relaxed)) {
-                            lowest = None;
+                            raised = true;
                         }
-                        if lowest != Some(low) {
-                            lowest = Some(low);
-                            let priority = if low { THREAD_PRIORITY_LOWEST } else { THREAD_PRIORITY_BELOW_NORMAL };
+                        let priority = worker_priority(low, mac, title_waits());
+                        if raised || priority != set {
+                            raised = false;
+                            set = priority;
                             // SAFETY: as above.
                             unsafe {
                                 let _ = SetThreadPriority(GetCurrentThread(), priority);
@@ -2027,6 +2079,27 @@ mod tests {
         assert_eq!(parse_background_workers(Some(" 4 ")), 4);
         assert_eq!(parse_background_workers(Some("0")), 1);
         assert_eq!(parse_background_workers(Some("99")), 32);
+    }
+
+    #[test]
+    fn mac_workers_run_on_the_performance_cores_only_while_the_title_waits() {
+        use windows::Win32::System::Threading::{
+            THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_NORMAL,
+        };
+        // A PC's workers: below the title, lowest for the rest after a `drawn` hold.
+        assert_eq!(worker_priority(false, false, true), THREAD_PRIORITY_BELOW_NORMAL);
+        assert_eq!(worker_priority(false, false, false), THREAD_PRIORITY_BELOW_NORMAL);
+        assert_eq!(worker_priority(true, false, false), THREAD_PRIORITY_LOWEST);
+        // A Mac's: the title's own priority (QoS user-initiated) while it waits for them, below it (utility)
+        // beside its world, and the efficiency cores alone (background) for the rest.
+        assert_eq!(worker_priority(false, true, true), THREAD_PRIORITY_NORMAL);
+        assert_eq!(worker_priority(false, true, false), THREAD_PRIORITY_BELOW_NORMAL);
+        assert_eq!(worker_priority(true, true, false), THREAD_PRIORITY_LOWEST);
+        assert_eq!(worker_priority(true, true, true), THREAD_PRIORITY_LOWEST);
+        // Every core of a MacBook Neo (six), within 2 to 24.
+        assert_eq!(mac_workers(6), 6);
+        assert_eq!(mac_workers(1), 2);
+        assert_eq!(mac_workers(64), 24);
     }
 
     #[test]

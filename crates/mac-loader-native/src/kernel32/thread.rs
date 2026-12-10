@@ -13,11 +13,15 @@
 //! efficiency cores), on Linux as nice values. macOS lets a thread set only
 //! its own class, so each thread applies its priority itself: when it
 //! starts, when it is the one changed, and otherwise at its next wait or
-//! sleep.
+//! sleep. A thread raised by another one (`SetThreadPriority` on its
+//! handle, which `OpenThread` gives by id) is raised at once on macOS: the
+//! raise is a QoS override, which the thread ends itself once it has set
+//! its own class again ([`raise`]); a thread lowered from outside lowers
+//! itself at its next wait.
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 
 use super::object::{Apc, WAIT_IO_COMPLETION, changed, key};
@@ -50,6 +54,26 @@ pub(crate) struct ThreadState {
     /// The mutexes it owns (changed under the wait lock, then this), to
     /// abandon if it ends holding them.
     pub(crate) mutexes: Mutex<Vec<Weak<Object>>>,
+    /// The class it last gave the host itself (a [`HostPriority`] as a number; `u8::MAX`: none yet), which a
+    /// thread raising it from outside compares with ([`raise`]).
+    applied: AtomicU8,
+    /// macOS: the thread itself, and the QoS overrides other threads started on it ([`raise`]).
+    #[cfg(target_os = "macos")]
+    host: Mutex<HostThread>,
+    /// macOS: `host` holds an override (looked at, unlocked, at each wait).
+    #[cfg(target_os = "macos")]
+    overridden: AtomicBool,
+}
+
+/// A thread as macOS knows it, for overrides from other threads ([`raise`]).
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct HostThread {
+    /// Its `pthread_t`, set on the thread itself; 0 before, and once it has ended (cleared before macOS frees the
+    /// `pthread_t`, under this lock, so an override is never started on a thread that is gone).
+    pthread: usize,
+    /// The overrides started on it (`pthread_override_t`), ended by the thread once it has set its own class.
+    overrides: Vec<usize>,
 }
 
 impl ThreadState {
@@ -67,6 +91,11 @@ impl ThreadState {
             wake: Condvar::new(),
             apcs: Mutex::new(VecDeque::new()),
             mutexes: Mutex::new(Vec::new()),
+            applied: AtomicU8::new(u8::MAX),
+            #[cfg(target_os = "macos")]
+            host: Mutex::new(HostThread::default()),
+            #[cfg(target_os = "macos")]
+            overridden: AtomicBool::new(false),
         }
     }
 
@@ -86,6 +115,34 @@ thread_local! {
     static GUARD: Cell<usize> = const { Cell::new(0) };
     /// The priority this thread last gave the host (`i32::MIN`: none yet).
     static APPLIED: Cell<i32> = const { Cell::new(i32::MIN) };
+    /// Clears the thread's `pthread_t` from its state as it ends, ending what overrides are left ([`raise`]).
+    #[cfg(target_os = "macos")]
+    static HOST_GUARD: RefCell<Option<raise::Guard>> = const { RefCell::new(None) };
+}
+
+/// Every thread with an object, by id, for `OpenThread`: title threads from their start, the others from the first
+/// time they were asked for their own (`GetCurrentThread`, a wait). Entries whose object has gone are dropped as the
+/// map grows ([`register`]).
+static BY_ID: Mutex<BTreeMap<u32, Weak<Object>>> = Mutex::new(BTreeMap::new());
+
+/// The size of [`BY_ID`] after which its gone entries are dropped next.
+static PRUNE_AT: AtomicUsize = AtomicUsize::new(64);
+
+fn register(id: u32, object: &Arc<Object>) {
+    let mut by_id = BY_ID.lock().unwrap_or_else(|e| e.into_inner());
+    by_id.insert(id, Arc::downgrade(object));
+    if by_id.len() > PRUNE_AT.load(Ordering::Relaxed) {
+        by_id.retain(|_, o| o.strong_count() > 0);
+        PRUNE_AT.store((by_id.len() * 2).max(64), Ordering::Relaxed);
+    }
+}
+
+/// Records the calling thread as macOS knows it in `state` (its own), for overrides from other threads.
+fn adopt_host(state: &Arc<ThreadState>) {
+    #[cfg(target_os = "macos")]
+    raise::adopt(state);
+    #[cfg(not(target_os = "macos"))]
+    let _ = state;
 }
 
 /// The calling thread's id (`GetCurrentThreadId`).
@@ -97,7 +154,14 @@ pub(crate) fn current_thread_id() -> u32 {
 pub(crate) fn current_object() -> Option<Arc<Object>> {
     Some(CURRENT.with(|c| {
         c.borrow_mut()
-            .get_or_insert_with(|| Arc::new(Object::Thread(Arc::new(ThreadState::new(current_thread_id(), 0)))))
+            .get_or_insert_with(|| {
+                let id = current_thread_id();
+                let state = Arc::new(ThreadState::new(id, 0));
+                adopt_host(&state);
+                let object = Arc::new(Object::Thread(state));
+                register(id, &object);
+                object
+            })
             .clone()
     }))
 }
@@ -217,6 +281,7 @@ pub(crate) fn create_thread(
     let id = teb::new_thread_id();
     let state = Arc::new(ThreadState::new(id as u32, u32::from(flags & CREATE_SUSPENDED != 0)));
     let object = Arc::new(Object::Thread(state.clone()));
+    register(id as u32, &object);
     let handle = new_handle(object.clone());
     // A reserve (STACK_SIZE_PARAM_IS_A_RESERVATION) or a commit: either is
     // a size, and at least the 1 MiB Windows gives by default (our own code
@@ -225,6 +290,7 @@ pub(crate) fn create_thread(
     let own = object.clone();
     let spawned = std::thread::Builder::new().name(format!("title {id:#x}")).stack_size(stack).spawn(move || {
         teb::adopt_thread_id(id);
+        adopt_host(&state);
         CURRENT.with(|c| *c.borrow_mut() = Some(own));
         {
             let mut count = state.suspended.lock().unwrap_or_else(|e| e.into_inner());
@@ -341,6 +407,19 @@ unsafe extern "win64" fn GetCurrentThreadId() -> u32 {
     current_thread_id()
 }
 
+/// A new handle to the thread with the id (any access asked for is given); `ERROR_INVALID_PARAMETER` if no thread
+/// has it.
+unsafe extern "win64" fn OpenThread(_access: u32, _inherit: i32, id: u32) -> usize {
+    if id == current_thread_id() {
+        return current_object().map_or(0, new_handle);
+    }
+    let found = BY_ID.lock().unwrap_or_else(|e| e.into_inner()).get(&id).and_then(Weak::upgrade);
+    match found {
+        Some(object) => new_handle(object),
+        None => fail(error::INVALID_PARAMETER, 0),
+    }
+}
+
 unsafe extern "win64" fn GetThreadId(handle: usize) -> u32 {
     thread(handle).map_or(0, |t| t.id)
 }
@@ -359,8 +438,8 @@ const THREAD_PRIORITY_TIME_CRITICAL: i32 = 15;
 const THREAD_MODE_BACKGROUND_BEGIN: i32 = 0x1_0000;
 const THREAD_MODE_BACKGROUND_END: i32 = 0x2_0000;
 
-/// What the host is asked for, for a Windows priority (or background mode).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What the host is asked for, for a Windows priority (or background mode); the most urgent first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum HostPriority {
     /// macOS `QOS_CLASS_USER_INTERACTIVE`: the performance cores, first.
     Interactive,
@@ -433,7 +512,14 @@ pub(crate) fn settle_priority() {
     let wanted = if background { THREAD_MODE_BACKGROUND_BEGIN } else { priority };
     if APPLIED.with(Cell::get) != wanted {
         APPLIED.with(|a| a.set(wanted));
-        apply_host_priority(host_priority(priority, background));
+        let host = host_priority(priority, background);
+        apply_host_priority(host);
+        state.applied.store(host as u8, Ordering::Relaxed);
+    }
+    // Its own class is set: overrides other threads started on it end ([`raise`]).
+    #[cfg(target_os = "macos")]
+    if state.overridden.load(Ordering::Relaxed) {
+        raise::end_all(&state);
     }
 }
 
@@ -455,8 +541,127 @@ unsafe extern "win64" fn SetThreadPriority(handle: usize, priority: i32) -> i32 
     }
     if mine {
         settle_priority();
+    } else {
+        raise::from_outside(&t);
     }
     1
+}
+
+/// Raising a thread from another one. macOS lets a thread set only its own class, so a thread changed from outside
+/// takes its new priority at its next wait or sleep, which a busy one (a pipeline worker in a compile) may not reach
+/// for a while. A raise is needed sooner: a title thread waits on what the raised thread does (`raise_maker` in the
+/// pipelines). macOS has an override for that, `pthread_override_qos_class_start_np`: the target runs at the higher
+/// class at once until the override ends, which the target does itself once it has set its own class again
+/// ([`settle_priority`]). A lowering waits for the thread's next wait, as before.
+mod raise {
+    use super::ThreadState;
+    #[cfg(target_os = "macos")]
+    use super::{HOST_GUARD, HostPriority, host_priority};
+    #[cfg(target_os = "macos")]
+    use std::sync::{Arc, atomic::Ordering};
+
+    #[cfg(target_os = "macos")]
+    unsafe extern "C" {
+        fn pthread_override_qos_class_start_np(
+            thread: libc::pthread_t,
+            class: libc::qos_class_t,
+            relative_priority: i32,
+        ) -> *mut libc::c_void;
+        fn pthread_override_qos_class_end_np(over: *mut libc::c_void) -> i32;
+    }
+
+    /// Ends the thread's overrides as it ends, before macOS frees its `pthread_t`.
+    #[cfg(target_os = "macos")]
+    pub(super) struct Guard(Arc<ThreadState>);
+
+    #[cfg(target_os = "macos")]
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let mut host = self.0.host.lock().unwrap_or_else(|e| e.into_inner());
+            host.pthread = 0;
+            end(&mut host.overrides);
+            self.0.overridden.store(false, Ordering::Relaxed);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn end(overrides: &mut Vec<usize>) {
+        for over in overrides.drain(..) {
+            // SAFETY: an override `from_outside` started, ended once.
+            unsafe { pthread_override_qos_class_end_np(over as *mut libc::c_void) };
+        }
+    }
+
+    /// Records the calling thread (its `pthread_t`) in its own state.
+    #[cfg(target_os = "macos")]
+    pub(super) fn adopt(state: &Arc<ThreadState>) {
+        // SAFETY: the calling thread's own handle.
+        state.host.lock().unwrap_or_else(|e| e.into_inner()).pthread = unsafe { libc::pthread_self() } as usize;
+        // During a thread's own end its locals may be gone already: it then keeps no guard, and is never raised
+        // from outside after.
+        let kept = HOST_GUARD.try_with(|g| *g.borrow_mut() = Some(Guard(state.clone())));
+        if kept.is_err() {
+            state.host.lock().unwrap_or_else(|e| e.into_inner()).pthread = 0;
+        }
+    }
+
+    /// On the thread itself, its class set: the overrides others started on it end.
+    #[cfg(target_os = "macos")]
+    pub(super) fn end_all(state: &ThreadState) {
+        let mut host = state.host.lock().unwrap_or_else(|e| e.into_inner());
+        state.overridden.store(false, Ordering::Relaxed);
+        end(&mut host.overrides);
+    }
+
+    /// `t`'s priority was changed by another thread: on macOS a raise above the class `t` gave itself is an
+    /// override at once.
+    pub(super) fn from_outside(t: &ThreadState) {
+        #[cfg(target_os = "macos")]
+        {
+            let wanted = host_priority(t.priority.load(Ordering::Relaxed), t.background.load(Ordering::Relaxed));
+            let applied = t.applied.load(Ordering::Relaxed);
+            if applied == u8::MAX || wanted as u8 >= applied {
+                return;
+            }
+            let class = match wanted {
+                HostPriority::Interactive => libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE,
+                HostPriority::Initiated => libc::qos_class_t::QOS_CLASS_USER_INITIATED,
+                HostPriority::Utility => libc::qos_class_t::QOS_CLASS_UTILITY,
+                HostPriority::Background => return,
+            };
+            let mut host = t.host.lock().unwrap_or_else(|e| e.into_inner());
+            if host.pthread == 0 {
+                return;
+            }
+            // SAFETY: the thread's own `pthread_t`, which it clears under this lock before it is freed.
+            let over = unsafe { pthread_override_qos_class_start_np(host.pthread as libc::pthread_t, class, 0) };
+            if !over.is_null() {
+                host.overrides.push(over as usize);
+                t.overridden.store(true, Ordering::Relaxed);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = t;
+    }
+
+    /// The overrides started on `t` and not ended yet (0 off macOS).
+    #[cfg(test)]
+    pub(crate) fn held(t: &ThreadState) -> usize {
+        #[cfg(target_os = "macos")]
+        let held = t.host.lock().unwrap_or_else(|e| e.into_inner()).overrides.len();
+        #[cfg(not(target_os = "macos"))]
+        let held = {
+            let _ = t;
+            0
+        };
+        held
+    }
+}
+
+/// The QoS overrides started on the thread behind `handle` and not ended yet (always 0 off macOS).
+#[cfg(test)]
+pub(crate) fn overrides_held(handle: usize) -> usize {
+    thread(handle).map_or(0, |t| raise::held(&t))
 }
 
 unsafe extern "win64" fn GetThreadPriority(handle: usize) -> i32 {
@@ -776,7 +981,8 @@ fn fls_detach() {
 
 pub(super) fn exports(t: &mut Table) {
     exports!(t: ExitThread, CreateThread, CreateRemoteThread, ResumeThread, SuspendThread,
-        TerminateThread, GetExitCodeThread, GetCurrentThread, GetCurrentThreadId, GetThreadId, GetProcessIdOfThread,
+        TerminateThread, GetExitCodeThread, GetCurrentThread, GetCurrentThreadId, OpenThread, GetThreadId,
+        GetProcessIdOfThread,
         SetThreadPriority, GetThreadPriority, SetThreadPriorityBoost, GetThreadPriorityBoost, SetThreadAffinityMask,
         SetThreadIdealProcessor, SetThreadIdealProcessorEx, SetThreadGroupAffinity, GetThreadGroupAffinity,
         SetThreadDescription, GetThreadDescription, SetThreadStackGuarantee, GetCurrentThreadStackLimits,

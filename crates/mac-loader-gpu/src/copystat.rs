@@ -692,6 +692,11 @@ fn log_memory() {
     static WALKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if LINES.fetch_add(1, Relaxed) % 6 == 5 && !WALKING.swap(true, Relaxed) {
         let walk = std::thread::Builder::new().name("mac-loader-memory-map".into()).spawn(|| {
+            // SAFETY: a plain call on our own thread.
+            unsafe {
+                use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_NORMAL};
+                let _ = SetThreadPriority(GetCurrentThread(), crate::platform::helper_priority(THREAD_PRIORITY_NORMAL));
+            }
             log_memory_map();
             WALKING.store(false, Relaxed);
         });

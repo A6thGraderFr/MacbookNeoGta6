@@ -342,6 +342,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mac-loader-metal"
+version = "0.1.0"
+
+[[package]]
 name = "mac-loader-native"
 version = "0.1.0"
 dependencies = [

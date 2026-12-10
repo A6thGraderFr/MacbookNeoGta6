@@ -94,7 +94,50 @@ The commits: `204b396` (the loader as a native macOS program, before the rename)
 (the rename, Mac only, the faster shim). Both are on `main` and on
 `claude/intelligent-goodall-9g1pou`.
 
-> 🆕 **Latest: Mac-Loader writes the Metal backend, and the game window is in (M1).**
+> 🆕 **Latest: the right core for each job, the Mac defaults on at last, and M2 started.**
+>
+> - 🧠 **The right core for each job (optimization 5).** A MacBook Neo has two performance
+>   cores and four efficiency cores. The pipeline workers now pick theirs:
+>   - while the title waits for them (held at its menu, or at its render phases), they run at
+>     the title's own priority, QoS user-initiated, on the performance cores first;
+>   - beside the title's world they stay below it (utility, either kind of core);
+>   - the rest after a `drawn` hold runs at QoS background: the efficiency cores only.
+>
+>   On a Mac every core makes pipelines by default (six, not four). Writing pipeline blobs and
+>   walking the memory map run in the background, so their disk work queues behind the
+>   title's streaming.
+> - ⚡ **A raise is at once.** When a draw waits for a pipeline that a background worker is
+>   compiling, the worker is raised. macOS lets a thread set only its own class, so until now
+>   the raise waited for the worker's next wait, which a compile may not reach for seconds. Now
+>   `SetThreadPriority` on another thread starts a QoS override
+>   (`pthread_override_qos_class_start_np`): the worker moves to a performance core in the
+>   middle of its compile. It ends the override itself once it has set its own class again.
+> - 🔓 **`OpenThread` is real.** `mac-loader-native` keeps every thread by id, so the workers
+>   get a handle to themselves. It was a stand-in, which is why the raise never worked on a Mac.
+> - 🍏 **The Mac defaults were off in the native build: fixed.** `platform::on_macos()` only
+>   knew Wine on macOS, so the native program never turned on its Mac defaults: the 30 fps
+>   pace, the 8 GB memory budgets, the smaller DirectStorage queue. It is true on any macOS
+>   build now.
+> - 🎨 **M2 (the device and the screen) has started:**
+>   - the GPU's front door moved out of the stand-ins into `mac-loader-win32/src/graphics.rs`.
+>     `D3D12CreateDevice` and `CreateDXGIFactory1/2` call the backend the program installs,
+>     and fail as before without one;
+>   - a new crate, `mac-loader-metal`, holds `gen/stubs.py`. It writes every method of the
+>     D3D12 and DXGI interfaces the backend's objects implement, from the vendored `windows`
+>     crate (the device's chain alone is fifteen traits and some two hundred methods), so only
+>     the methods a milestone needs are written by hand;
+>   - next come the objects over `objc2-metal`: factory, adapter, device, queue, fence (an
+>     `MTLSharedEvent`), command list, descriptor heap, resource, and a swap chain over the
+>     window's `CAMetalLayer`.
+> - ✅ **M1 was seen on a Mac.** The CI job made the window (921×518, a `CAMetalLayer`) and got
+>   `WM_SIZE` and `WM_ACTIVATE`.
+> - The counts are now **74 forwarded, 63 stand-ins, 38 written here**, and **434 tests** pass
+>   across the workspace.
+> - Still to come from the optimization list: 1 (compiled shaders kept on disk, a
+>   `MTLBinaryArchive`) and 2 (the game's memory used without copying). Both need the Metal
+>   device first.
+
+> **Before that: Mac-Loader writes the Metal backend, and the game window is in (M1).**
 >
 > - 🎨 **The GPU part is Mac-Loader's now.** The owner handed it over ("y gonna make the metal
 >   backend and game window"). The Metal backend and the game window are written here, in six
@@ -614,7 +657,7 @@ It fits because of three things the native port already has:
 | | What | Status |
 |---|---|---|
 | **M1** | **The game window.** `NSWindow` with a `CAMetalLayer`, AppKit's loop on the main thread, the Mac's events as Windows messages, the message queues ([the game window](#-the-game-window-on-macos)) | ✅ Done |
-| **M2** | **The device and the screen.** `D3D12CreateDevice` over `MTLCreateSystemDefaultDevice`; the command queue (`MTLCommandQueue`) and fences (`MTLSharedEvent`); `CheckFeatureSupport` answered for the A18 Pro; the DXGI factory and adapter (the GPU's name, its unified memory as the budget); a swap chain over the window's layer (`mac_loader_win32::window::metal_layer`). The goal: a frame cleared to a colour and shown | Next |
+| **M2** | **The device and the screen.** 🚧 *Under way: the front door is in the shim (`graphics.rs`) and the interface generator in `mac-loader-metal`.* `D3D12CreateDevice` over `MTLCreateSystemDefaultDevice`; the command queue (`MTLCommandQueue`) and fences (`MTLSharedEvent`); `CheckFeatureSupport` answered for the A18 Pro; the DXGI factory and adapter (the GPU's name, its unified memory as the budget); a swap chain over the window's layer (`mac_loader_win32::window::metal_layer`). The goal: a frame cleared to a colour and shown | Under way |
 | **M3** | **Memory.** Committed and placed resources over `MTLBuffer`, `MTLTexture` and `MTLHeap`; upload and readback through unified memory; descriptor heaps as Metal argument buffers; root signatures | |
 | **M4** | **Shaders.** `mac-loader-shader` already emits DXIL. Apple's Metal Shader Converter turns DXIL into Metal IR (a `metallib`), and its runtime header gives the root-signature layout it expects. Pipeline state objects over `MTLRenderPipelineState` and `MTLComputePipelineState` | |
 | **M5** | **Command lists.** Draws, dispatches, copies, clears, resource barriers (Metal's fences and memory barriers), queries | |

@@ -25,6 +25,7 @@ mac-loader-game = { path = "crates/mac-loader-game" }
 mac-loader-tracy = { path = "crates/mac-loader-tracy" }
 mac-loader-native = { path = "crates/mac-loader-native" }
 mac-loader-win32 = { path = "crates/mac-loader-win32" }
+mac-loader-metal = { path = "crates/mac-loader-metal" }
 
 # External crates
 anyhow = "1.0.104"

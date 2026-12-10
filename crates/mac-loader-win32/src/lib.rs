@@ -9,10 +9,13 @@
 //!   moves the C convention's arguments to Windows' and calls mac-loader-native's
 //!   function, so Mac-Loader's own code and the title's share one Windows: one
 //!   memory map, one handle table, one set of threads;
-//! - the rest (GDI, D3D12 and DXGI, HID, XInput, the registry, some window
-//!   calls) are stand-ins that log once and return what the real function
-//!   returns when it fails. D3D12 and DXGI are placeholders until the Metal
-//!   backend takes their place;
+//! - the rest (GDI, HID, XInput, the registry, some window calls, D3D12's
+//!   root signatures and debug layer) are stand-ins that log once and return
+//!   what the real function returns when it fails;
+//! - the GPU's front door (`D3D12CreateDevice`, `CreateDXGIFactory1/2`) is
+//!   here, answered by the backend the program installs (D3D12 over Metal,
+//!   `mac_loader_metal`), and failing as a stand-in without one
+//!   ([`graphics`]);
 //! - a few Mac-Loader needs to work are written here: its reads and writes of its
 //!   own memory (`ReadProcessMemory`, `NtWriteVirtualMemory`), Windows
 //!   file handles as descriptors for `mac_loader_core::os::io`, the keyboard
@@ -140,103 +143,100 @@ forwarded! {
     43 LocalFree
     44 MapViewOfFileEx
     45 MultiByteToWideChar
-    46 QueryPerformanceCounter
-    47 ReadFile
-    48 ResetWriteWatch
-    49 ResumeThread
-    50 RtlCaptureStackBackTrace
-    51 RtlLookupFunctionEntry
-    52 RtlVirtualUnwind
-    53 SetEvent
-    54 SetLastError
-    55 SetProcessWorkingSetSize
-    56 SetThreadPriority
-    57 SetUnhandledExceptionFilter
-    58 Sleep
-    59 SuspendThread
-    60 TerminateProcess
-    61 TerminateThread
-    62 UnmapViewOfFile
-    63 VirtualAlloc
-    64 VirtualAlloc2
-    65 VirtualFree
-    66 VirtualLock
-    67 VirtualProtect
-    68 VirtualQuery
-    69 VirtualQueryEx
-    70 VirtualUnlock
-    71 WaitForSingleObject
-    72 WriteFile
+    46 OpenThread
+    47 QueryPerformanceCounter
+    48 ReadFile
+    49 ResetWriteWatch
+    50 ResumeThread
+    51 RtlCaptureStackBackTrace
+    52 RtlLookupFunctionEntry
+    53 RtlVirtualUnwind
+    54 SetEvent
+    55 SetLastError
+    56 SetProcessWorkingSetSize
+    57 SetThreadPriority
+    58 SetUnhandledExceptionFilter
+    59 Sleep
+    60 SuspendThread
+    61 TerminateProcess
+    62 TerminateThread
+    63 UnmapViewOfFile
+    64 VirtualAlloc
+    65 VirtualAlloc2
+    66 VirtualFree
+    67 VirtualLock
+    68 VirtualProtect
+    69 VirtualQuery
+    70 VirtualQueryEx
+    71 VirtualUnlock
+    72 WaitForSingleObject
+    73 WriteFile
 }
 
 stand_ins! {
     0 ClientToScreen = 0,
     1 ClipCursor = 0,
     2 CreateCompatibleDC = 0,
-    3 CreateDXGIFactory1 = E_NOTIMPL,
-    4 CreateDXGIFactory2 = E_NOTIMPL,
-    5 CreateFontW = 0,
-    6 CreateToolhelp32Snapshot = INVALID_HANDLE,
-    7 CreateWindowExA = 0,
-    8 D3D12CreateDevice = E_NOTIMPL,
-    9 D3D12GetDebugInterface = E_NOTIMPL,
-    10 D3D12SerializeRootSignature = E_NOTIMPL,
-    11 D3D12SerializeVersionedRootSignature = E_NOTIMPL,
-    12 D3DCompile = E_NOTIMPL,
-    13 DeleteDC = 0,
-    14 DeleteObject = 0,
-    15 DialogBoxIndirectParamW = INVALID_HANDLE,
-    16 DwmSetWindowAttribute = E_NOTIMPL,
-    17 EndDialog = 0,
-    18 EnumWindows = 1,
-    19 GetDlgItem = 0,
-    20 GetDpiForMonitor = E_NOTIMPL,
-    21 GetGlyphIndicesW = GDI_ERROR,
-    22 GetGlyphOutlineW = GDI_ERROR,
-    23 GetMonitorInfoW = 0,
-    24 GetParent = 0,
-    25 GetProcessWorkingSetSize = 0,
-    26 GetRawInputData = 0,
-    27 GetSystemFirmwareTable = 0,
-    28 GetThreadContext = 0,
-    29 GetWindowPlacement = 0,
-    30 GetWindowTextLengthW = 0,
-    31 GetWindowTextW = 0,
-    32 HidD_FreePreparsedData = 0,
-    33 HidD_GetAttributes = 0,
-    34 HidD_GetFeature = 0,
-    35 HidD_GetHidGuid = 0,
-    36 HidD_GetPreparsedData = 0,
-    37 HidD_GetSerialNumberString = 0,
-    38 HidP_GetCaps = HIDP_STATUS_INVALID_PREPARSED_DATA,
-    39 InternalGetWindowText = 0,
-    40 K32GetPerformanceInfo = 0,
-    41 K32QueryWorkingSetEx = 0,
-    42 MonitorFromWindow = 0,
-    43 NtQueryInformationThread = STATUS_NOT_IMPLEMENTED,
-    44 OpenThread = 0,
-    45 PowerClearRequest = 0,
-    46 PowerCreateRequest = INVALID_HANDLE,
-    47 PowerSetRequest = 0,
-    48 RegGetValueW = ERROR_FILE_NOT_FOUND,
-    49 RegisterRawInputDevices = 0,
-    50 SelectObject = 0,
-    51 SetCursor = 0,
-    52 SetFocus = 0,
-    53 SetThreadDpiAwarenessContext = 0,
-    54 SetWindowPlacement = 0,
-    55 SetWindowPos = 0,
-    56 SetupDiDestroyDeviceInfoList = 0,
-    57 SetupDiEnumDeviceInterfaces = 0,
-    58 SetupDiGetClassDevsW = INVALID_HANDLE,
-    59 SetupDiGetDeviceInterfaceDetailW = 0,
-    60 ShowCursor = 0,
-    61 SystemParametersInfoW = 0,
-    62 Thread32First = 0,
-    63 Thread32Next = 0,
-    64 XInputGetState = ERROR_DEVICE_NOT_CONNECTED,
-    65 XInputSetState = ERROR_DEVICE_NOT_CONNECTED,
-    66 timeBeginPeriod = 0,
+    3 CreateFontW = 0,
+    4 CreateToolhelp32Snapshot = INVALID_HANDLE,
+    5 CreateWindowExA = 0,
+    6 D3D12GetDebugInterface = E_NOTIMPL,
+    7 D3D12SerializeRootSignature = E_NOTIMPL,
+    8 D3D12SerializeVersionedRootSignature = E_NOTIMPL,
+    9 D3DCompile = E_NOTIMPL,
+    10 DeleteDC = 0,
+    11 DeleteObject = 0,
+    12 DialogBoxIndirectParamW = INVALID_HANDLE,
+    13 DwmSetWindowAttribute = E_NOTIMPL,
+    14 EndDialog = 0,
+    15 EnumWindows = 1,
+    16 GetDlgItem = 0,
+    17 GetDpiForMonitor = E_NOTIMPL,
+    18 GetGlyphIndicesW = GDI_ERROR,
+    19 GetGlyphOutlineW = GDI_ERROR,
+    20 GetMonitorInfoW = 0,
+    21 GetParent = 0,
+    22 GetProcessWorkingSetSize = 0,
+    23 GetRawInputData = 0,
+    24 GetSystemFirmwareTable = 0,
+    25 GetThreadContext = 0,
+    26 GetWindowPlacement = 0,
+    27 GetWindowTextLengthW = 0,
+    28 GetWindowTextW = 0,
+    29 HidD_FreePreparsedData = 0,
+    30 HidD_GetAttributes = 0,
+    31 HidD_GetFeature = 0,
+    32 HidD_GetHidGuid = 0,
+    33 HidD_GetPreparsedData = 0,
+    34 HidD_GetSerialNumberString = 0,
+    35 HidP_GetCaps = HIDP_STATUS_INVALID_PREPARSED_DATA,
+    36 InternalGetWindowText = 0,
+    37 K32GetPerformanceInfo = 0,
+    38 K32QueryWorkingSetEx = 0,
+    39 MonitorFromWindow = 0,
+    40 NtQueryInformationThread = STATUS_NOT_IMPLEMENTED,
+    41 PowerClearRequest = 0,
+    42 PowerCreateRequest = INVALID_HANDLE,
+    43 PowerSetRequest = 0,
+    44 RegGetValueW = ERROR_FILE_NOT_FOUND,
+    45 RegisterRawInputDevices = 0,
+    46 SelectObject = 0,
+    47 SetCursor = 0,
+    48 SetFocus = 0,
+    49 SetThreadDpiAwarenessContext = 0,
+    50 SetWindowPlacement = 0,
+    51 SetWindowPos = 0,
+    52 SetupDiDestroyDeviceInfoList = 0,
+    53 SetupDiEnumDeviceInterfaces = 0,
+    54 SetupDiGetClassDevsW = INVALID_HANDLE,
+    55 SetupDiGetDeviceInterfaceDetailW = 0,
+    56 ShowCursor = 0,
+    57 SystemParametersInfoW = 0,
+    58 Thread32First = 0,
+    59 Thread32Next = 0,
+    60 XInputGetState = ERROR_DEVICE_NOT_CONNECTED,
+    61 XInputSetState = ERROR_DEVICE_NOT_CONNECTED,
+    62 timeBeginPeriod = 0,
 }
 
 /// Each forwarded function's address in mac-loader-native, 0 until first called.
@@ -602,6 +602,7 @@ unsafe fn zero(a: *mut u64, b: *mut u64) {
 }
 
 pub mod keyboard;
+pub mod graphics;
 pub mod window;
 
 #[cfg(test)]

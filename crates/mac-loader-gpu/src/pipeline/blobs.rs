@@ -628,11 +628,13 @@ fn send(job: Job) -> bool {
     let writer = WRITER.get_or_init(|| {
         let (sender, jobs) = channel::<Job>();
         let spawned = std::thread::Builder::new().name("mac-loader-pipeline-blobs".into()).spawn(move || {
-            // Below the title's threads and ours that it waits for.
+            // Below the title's threads and ours that it waits for (on a
+            // Mac the efficiency cores, [`crate::platform::helper_priority`]).
             // SAFETY: a plain call on our own thread.
             unsafe {
                 use windows::Win32::System::Threading::*;
-                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                let priority = crate::platform::helper_priority(THREAD_PRIORITY_BELOW_NORMAL);
+                let _ = SetThreadPriority(GetCurrentThread(), priority);
             }
             for job in jobs {
                 match job {

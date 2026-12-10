@@ -68,7 +68,7 @@ with or endorsed by any game developer or publisher.
 |---|---|
 | 🖥️ **Mac-Loader as a macOS program** | ✅ **Every crate builds for macOS, and it runs on a Mac.** The binary is `mac-loader`, an x86-64 macOS program that Rosetta runs. On GitHub's Apple silicon runner it linked (`Mach-O 64-bit executable x86_64`), then inspected, mapped and bound a Windows program exactly as on Linux. CI keeps it as a download (`mac-loader-macos-native`). |
 | 🦀 **The Windows API, rebuilt** (`mac-loader-native`) | ✅ 1,397 functions (561 from kernel32/kernelbase/ntdll, 836 from the C runtime): DLL loading, threads, timers, the thread pool, completion ports, exceptions. Tested on Linux and on an Apple silicon Mac. |
-| 🔌 **Mac-Loader's own Windows calls** (`mac-loader-win32`) | ✅ All 175 symbols its link asks for: 73 thunks into `mac-loader-native`, 67 stand-ins, 35 written for macOS (the keyboard and the game window among them). |
+| 🔌 **Mac-Loader's own Windows calls** (`mac-loader-win32`) | ✅ All 175 symbols its link asks for: 74 thunks into `mac-loader-native`, 63 stand-ins, 38 written for macOS (the keyboard and the game window among them). |
 | 📦 **Loading a Windows program** | ✅ `mac-loader run` maps it, binds every import (to Mac-Loader's Xbox code, to `mac-loader-native`, or to the program's own DLLs) and goes on into a title's start-up. |
 | 🧪 **Tests** | ✅ **432 passing, 0 failing** across the whole workspace in the native build. |
 | 🎨 **Graphics (Metal)** | 🚧 **Being written here now**, in six steps ([the plan](#-the-metal-backend-mac-loaders-plan)). Step 1, the game window, is done; step 2 is the device and the screen. Until then Direct3D 12 and DXGI are placeholders that answer "not implemented". |
@@ -83,7 +83,7 @@ with or endorsed by any game developer or publisher.
 | | |
 |---|---|
 | 🧮 Windows functions rebuilt in Rust | **1,397** (561 + 836) |
-| 🔌 Windows symbols under Mac-Loader's own code | **175** (73 forwarded, 67 stand-ins, 35 written here) |
+| 🔌 Windows symbols under Mac-Loader's own code | **175** (74 forwarded, 63 stand-ins, 38 written here) |
 | 📝 Rust in the project | **about 254,000 lines** in 13 crates. The GPU layer alone is 117,000; the shader translator 48,000; the Xbox emulation 28,000; the native runtime 26,000. |
 | 🧪 Tests | **432** in the native build (Linux), plus the Mac job's run of the runtime, the shim and three Windows programs under Rosetta |
 | ▶️ Windows programs that run with no Wine | 3 programs and 3 DLLs: `hello.exe`, `winapi.exe`, and `everything.exe` with `plugin.dll`, `extra.dll`, `refuse.dll` |
@@ -249,24 +249,24 @@ in `eax`, where both conventions put the result.
 arguments, gives a thread it has never seen a TEB of its own (Windows gives every thread one),
 looks the function up if needed, and joins the fast path.
 
-Most of the other symbols (67) are **stand-ins**: `mov edi, index; jmp missing`. `missing` logs the first
-call (`mac-loader-win32: D3D12CreateDevice is not there in the native macOS build (returns 0x80004001)`),
+Most of the other symbols (63) are **stand-ins**: `mov edi, index; jmp missing`. `missing` logs the first
+call (`mac-loader-win32: D3D12SerializeRootSignature is not there in the native macOS build (returns 0x80004001)`),
 sets `ERROR_CALL_NOT_IMPLEMENTED`, and returns exactly what the real function returns when it
 fails. So Mac-Loader's code takes the path it already has for "that did not work".
 
 <details>
-<summary><b>All 73 functions forwarded to mac-loader-native</b> (click to open)</summary>
+<summary><b>All 74 functions forwarded to mac-loader-native</b> (click to open)</summary>
 
-`AddVectoredExceptionHandler`, `CancelIoEx`, `CloseHandle`, `CreateEventW`, `CreateFileMappingW`, `CreateFileW`, `DebugBreak`, `DisableThreadLibraryCalls`, `DuplicateHandle`, `FlushInstructionCache`, `FreeLibrary`, `GetCurrentProcess`, `GetCurrentProcessId`, `GetCurrentProcessorNumber`, `GetCurrentThread`, `GetCurrentThreadId`, `GetCurrentThreadStackLimits`, `GetDiskFreeSpaceExW`, `GetLastError`, `GetLogicalDrives`, `GetModuleFileNameA`, `GetModuleFileNameW`, `GetModuleHandleA`, `GetModuleHandleExW`, `GetModuleHandleW`, `GetOverlappedResult`, `GetOverlappedResultEx`, `GetPhysicallyInstalledSystemMemory`, `GetProcAddress`, `GetProcessHeap`, `GetProcessTimes`, `GetSystemInfo`, `GetSystemTimePreciseAsFileTime`, `GetThreadDescription`, `GetWriteWatch`, `GlobalMemoryStatusEx`, `HeapAlloc`, `HeapFree`, `IsDebuggerPresent`, `K32GetProcessMemoryInfo`, `LoadLibraryExA`, `LoadLibraryExW`, `LoadLibraryW`, `LocalFree`, `MapViewOfFileEx`, `MultiByteToWideChar`, `QueryPerformanceCounter`, `ReadFile`, `ResetWriteWatch`, `ResumeThread`, `RtlCaptureStackBackTrace`, `RtlLookupFunctionEntry`, `RtlVirtualUnwind`, `SetEvent`, `SetLastError`, `SetProcessWorkingSetSize`, `SetThreadPriority`, `SetUnhandledExceptionFilter`, `Sleep`, `SuspendThread`, `TerminateProcess`, `TerminateThread`, `UnmapViewOfFile`, `VirtualAlloc`, `VirtualAlloc2`, `VirtualFree`, `VirtualLock`, `VirtualProtect`, `VirtualQuery`, `VirtualQueryEx`, `VirtualUnlock`, `WaitForSingleObject`, `WriteFile`
+`AddVectoredExceptionHandler`, `CancelIoEx`, `CloseHandle`, `CreateEventW`, `CreateFileMappingW`, `CreateFileW`, `DebugBreak`, `DisableThreadLibraryCalls`, `DuplicateHandle`, `FlushInstructionCache`, `FreeLibrary`, `GetCurrentProcess`, `GetCurrentProcessId`, `GetCurrentProcessorNumber`, `GetCurrentThread`, `GetCurrentThreadId`, `GetCurrentThreadStackLimits`, `GetDiskFreeSpaceExW`, `GetLastError`, `GetLogicalDrives`, `GetModuleFileNameA`, `GetModuleFileNameW`, `GetModuleHandleA`, `GetModuleHandleExW`, `GetModuleHandleW`, `GetOverlappedResult`, `GetOverlappedResultEx`, `GetPhysicallyInstalledSystemMemory`, `GetProcAddress`, `GetProcessHeap`, `GetProcessTimes`, `GetSystemInfo`, `GetSystemTimePreciseAsFileTime`, `GetThreadDescription`, `GetWriteWatch`, `GlobalMemoryStatusEx`, `HeapAlloc`, `HeapFree`, `IsDebuggerPresent`, `K32GetProcessMemoryInfo`, `LoadLibraryExA`, `LoadLibraryExW`, `LoadLibraryW`, `LocalFree`, `MapViewOfFileEx`, `MultiByteToWideChar`, `OpenThread`, `QueryPerformanceCounter`, `ReadFile`, `ResetWriteWatch`, `ResumeThread`, `RtlCaptureStackBackTrace`, `RtlLookupFunctionEntry`, `RtlVirtualUnwind`, `SetEvent`, `SetLastError`, `SetProcessWorkingSetSize`, `SetThreadPriority`, `SetUnhandledExceptionFilter`, `Sleep`, `SuspendThread`, `TerminateProcess`, `TerminateThread`, `UnmapViewOfFile`, `VirtualAlloc`, `VirtualAlloc2`, `VirtualFree`, `VirtualLock`, `VirtualProtect`, `VirtualQuery`, `VirtualQueryEx`, `VirtualUnlock`, `WaitForSingleObject`, `WriteFile`
 
 </details>
 
 <details>
-<summary><b>All 67 stand-ins, by what they answer</b> (click to open)</summary>
+<summary><b>All 63 stand-ins, by what they answer</b> (click to open)</summary>
 
 | Answer | Functions |
 |---|---|
-| `E_NOTIMPL` (Direct3D 12 and DXGI: placeholders for the Metal backend) | `CreateDXGIFactory1`, `CreateDXGIFactory2`, `D3D12CreateDevice`, `D3D12GetDebugInterface`, `D3D12SerializeRootSignature`, `D3D12SerializeVersionedRootSignature`, `D3DCompile`, `DwmSetWindowAttribute`, `GetDpiForMonitor` |
+| `E_NOTIMPL` (Direct3D 12: root signatures and the debug layer, for the Metal backend's later milestones) | `D3D12GetDebugInterface`, `D3D12SerializeRootSignature`, `D3D12SerializeVersionedRootSignature`, `D3DCompile`, `DwmSetWindowAttribute`, `GetDpiForMonitor` |
 | `INVALID_HANDLE_VALUE` | `CreateToolhelp32Snapshot`, `DialogBoxIndirectParamW`, `PowerCreateRequest`, `SetupDiGetClassDevsW` |
 | `ERROR_DEVICE_NOT_CONNECTED` (no controller) | `XInputGetState`, `XInputSetState` |
 | `GDI_ERROR` (no system font) | `GetGlyphIndicesW`, `GetGlyphOutlineW` |
@@ -274,12 +274,12 @@ fails. So Mac-Loader's code takes the path it already has for "that did not work
 | `HIDP_STATUS_INVALID_PREPARSED_DATA` | `HidP_GetCaps` |
 | `ERROR_FILE_NOT_FOUND` (no registry) | `RegGetValueW` |
 | `TRUE` (nothing to enumerate) | `EnumWindows` |
-| `0`, `FALSE` or null (window placement, the cursor, GDI, HID, power, thread snapshots) | `ClientToScreen`, `ClipCursor`, `CreateCompatibleDC`, `CreateFontW`, `CreateWindowExA`, `DeleteDC`, `DeleteObject`, `EndDialog`, `GetDlgItem`, `GetMonitorInfoW`, `GetParent`, `GetProcessWorkingSetSize`, `GetRawInputData`, `GetSystemFirmwareTable`, `GetThreadContext`, `GetWindowPlacement`, `GetWindowTextLengthW`, `GetWindowTextW`, `HidD_FreePreparsedData`, `HidD_GetAttributes`, `HidD_GetFeature`, `HidD_GetHidGuid`, `HidD_GetPreparsedData`, `HidD_GetSerialNumberString`, `InternalGetWindowText`, `K32GetPerformanceInfo`, `K32QueryWorkingSetEx`, `MonitorFromWindow`, `OpenThread`, `PowerClearRequest`, `PowerSetRequest`, `RegisterRawInputDevices`, `SelectObject`, `SetCursor`, `SetFocus`, `SetThreadDpiAwarenessContext`, `SetWindowPlacement`, `SetWindowPos`, `SetupDiDestroyDeviceInfoList`, `SetupDiEnumDeviceInterfaces`, `SetupDiGetDeviceInterfaceDetailW`, `ShowCursor`, `SystemParametersInfoW`, `Thread32First`, `Thread32Next`, `timeBeginPeriod` |
+| `0`, `FALSE` or null (window placement, the cursor, GDI, HID, power, thread snapshots) | `ClientToScreen`, `ClipCursor`, `CreateCompatibleDC`, `CreateFontW`, `CreateWindowExA`, `DeleteDC`, `DeleteObject`, `EndDialog`, `GetDlgItem`, `GetMonitorInfoW`, `GetParent`, `GetProcessWorkingSetSize`, `GetRawInputData`, `GetSystemFirmwareTable`, `GetThreadContext`, `GetWindowPlacement`, `GetWindowTextLengthW`, `GetWindowTextW`, `HidD_FreePreparsedData`, `HidD_GetAttributes`, `HidD_GetFeature`, `HidD_GetHidGuid`, `HidD_GetPreparsedData`, `HidD_GetSerialNumberString`, `InternalGetWindowText`, `K32GetPerformanceInfo`, `K32QueryWorkingSetEx`, `MonitorFromWindow`, `PowerClearRequest`, `PowerSetRequest`, `RegisterRawInputDevices`, `SelectObject`, `SetCursor`, `SetFocus`, `SetThreadDpiAwarenessContext`, `SetWindowPlacement`, `SetWindowPos`, `SetupDiDestroyDeviceInfoList`, `SetupDiEnumDeviceInterfaces`, `SetupDiGetDeviceInterfaceDetailW`, `ShowCursor`, `SystemParametersInfoW`, `Thread32First`, `Thread32Next`, `timeBeginPeriod` |
 
 </details>
 
 <details>
-<summary><b>The 35 written for macOS</b> (click to open)</summary>
+<summary><b>The 38 written for macOS</b> (click to open)</summary>
 
 | Function | How |
 |---|---|
@@ -288,6 +288,7 @@ fails. So Mac-Loader's code takes the path it already has for "that did not work
 | `mac_loader_handle_into_fd`, `mac_loader_fd_to_handle` | Turn a Windows file handle from `mac-loader-native` into a macOS file descriptor and back, so `std::fs::File` and Windows handles mix (`mac_loader_core::os`). |
 | `GetAsyncKeyState`, `MapVirtualKeyW`, `MapVirtualKeyExW`, `GetKeyboardLayout`, `GetForegroundWindow`, `GetWindowThreadProcessId` (new) | **The keyboard** (`crates/mac-loader-win32/src/keyboard.rs`). A key's state comes from Quartz's `CGEventSourceKeyState`, by its Mac key code. Mac key codes name places on the keyboard, as Windows scan codes do, so W, A, S and D are the same four keys on any layout. Scan codes, virtual keys and characters follow the US layout. Once the game window exists, keys come from its own key events instead, and count only while it has the focus. Before any window, "the window in front" is always this process's, so keys are read whichever app is in front. |
 | `RegisterClassExW`, `CreateWindowExW`, `AdjustWindowRect`, `LoadCursorW`, `GetMessageW`, `PeekMessageW`, `TranslateMessage`, `DispatchMessageW`, `SendMessageW`, `PostMessageW`, `CallWindowProcW`, `DefWindowProcW`, `GetWindowLongPtrW`, `SetWindowLongPtrW`, `SetPropW`, `GetPropW`, `RemovePropW`, `GetClientRect`, `IsWindowVisible`, `IsIconic`, `SetWindowTextW` (new) | **The game window** (`crates/mac-loader-win32/src/window.rs` and `window/appkit.rs`). An `NSWindow` whose content view is a `CAMetalLayer`, made on the main thread for the thread that asks; per-thread message queues; the Mac's keys, mouse, focus, size and close button as Windows messages ([more](#-the-game-window-new)). |
+| `D3D12CreateDevice`, `CreateDXGIFactory1`, `CreateDXGIFactory2` (new) | **The GPU's front door** (`crates/mac-loader-win32/src/graphics.rs`). Each calls the backend the program installs (D3D12 over Metal, milestone 2, under way); without one it fails as the stand-in did, `E_NOTIMPL`. |
 | `mac_loader_d3d12ma_create`, `_texture`, `_bytes`, `_blocks` | The GPU memory allocator's entry points (a C++ library on Windows). Placeholders that say "no allocator", so the GPU layer keeps to plain resources. |
 
 On Linux, which is used only for development and CI, the same copies use `process_vm_readv`

@@ -839,3 +839,67 @@ fn alertable_waits_run_queued_apcs() {
     assert_eq!(alertable, 0xc0, "WAIT_IO_COMPLETION");
     assert_eq!(GOT.load(Ordering::SeqCst), 77);
 }
+
+/// Says it has started (its own class applied, at its start), waits to be let go, and sleeps once: where it sets
+/// its own class again.
+unsafe extern "win64" fn start_wait_sleep(events: usize) -> u32 {
+    // SAFETY: on a thread CreateThread started; the test's two events, alive until the thread ends.
+    unsafe {
+        let [started, go] = *(events as *const [usize; 2]);
+        k32!("SetEvent": fn(usize) -> i32)(started);
+        k32!("WaitForSingleObject": fn(usize, u32) -> u32)(go, u32::MAX);
+        k32!("Sleep": fn(u32))(1);
+    }
+    0
+}
+
+#[test]
+fn open_thread_finds_threads_by_id_and_a_raise_from_outside_is_at_once_on_macos() {
+    let _serial = crate::teb::tests::TLS_CALLBACKS.lock().unwrap_or_else(|e| e.into_inner());
+    with_teb(|| {
+        let open = k32!("OpenThread": fn(u32, i32, u32) -> usize);
+        let thread_id = k32!("GetThreadId": fn(usize) -> u32);
+        let current_id = k32!("GetCurrentThreadId": fn() -> u32);
+        let close = k32!("CloseHandle": fn(usize) -> i32);
+        let last_error = k32!("GetLastError": fn() -> u32);
+        let create_event = k32!("CreateEventW": fn(usize, i32, i32, *const u16) -> usize);
+        let set_event = k32!("SetEvent": fn(usize) -> i32);
+        let create = k32!("CreateThread": fn(usize, usize, usize, usize, u32, *mut u32) -> usize);
+        let wait = k32!("WaitForSingleObject": fn(usize, u32) -> u32);
+        let set_priority = k32!("SetThreadPriority": fn(usize, i32) -> i32);
+        let get_priority = k32!("GetThreadPriority": fn(usize) -> i32);
+        let held = super::thread::overrides_held;
+        // SAFETY: the thread runs `start_wait_sleep` on the events, which outlive it.
+        unsafe {
+            // Its own thread, by its id.
+            let me = open(0x0200, 0, current_id());
+            assert!(me != 0);
+            assert_eq!(thread_id(me), current_id());
+            assert_eq!(close(me), 1);
+            // An id no thread has.
+            assert_eq!(open(0x0200, 0, 0xFFFF_FFF0), 0);
+            assert_eq!(last_error(), 87, "ERROR_INVALID_PARAMETER");
+
+            let events = Box::new([create_event(0, 1, 0, std::ptr::null()), create_event(0, 1, 0, std::ptr::null())]);
+            let mut id = 0;
+            let started = create(0, 0, start_wait_sleep as *const () as usize, &*events as *const _ as usize, 0, &mut id);
+            assert_eq!(wait(events[0], u32::MAX), 0);
+            let other = open(0x0200, 0, id);
+            assert!(other != 0 && other != started);
+            assert_eq!(thread_id(other), id);
+            // Lowered from outside: it lowers itself at its next wait, nothing at once.
+            assert_eq!(set_priority(other, -2), 1);
+            assert_eq!(held(other), 0);
+            // Raised above the class it gave itself (normal, at its start): on macOS an override at once.
+            assert_eq!(set_priority(other, 2), 1);
+            assert_eq!(get_priority(other), 2);
+            assert_eq!(held(other), usize::from(cfg!(target_os = "macos")));
+            // Let go, it sets its own class (at its sleep) and ends the override itself.
+            set_event(events[1]);
+            assert_eq!(wait(other, u32::MAX), 0);
+            assert_eq!(held(other), 0);
+            close(other);
+            close(started);
+        }
+    });
+}

@@ -7,9 +7,9 @@ Windows platform the title's code expects by itself, on POSIX.
 
 **State (10 December 2026): Mac-Loader itself builds as a macOS program.** Every crate builds
 for `x86_64-apple-darwin`, and the loader's own Windows calls (175 symbols) are answered by
-`crates/mac-loader-win32`: 73 forwarded to `mac-loader-native` through a thunk that moves the
-arguments from the C convention to Windows', 67 stand-ins that return each function's failure,
-and 35 written for macOS (`ReadProcessMemory` over `mach_vm_read_overwrite`, the keyboard, and
+`crates/mac-loader-win32`: 74 forwarded to `mac-loader-native` through a thunk that moves the
+arguments from the C convention to Windows', 63 stand-ins that return each function's failure,
+and 38 written for macOS (`ReadProcessMemory` over `mach_vm_read_overwrite`, the keyboard, and
 the game window over AppKit with a `CAMetalLayer`). `mac-loader run` maps a program and binds
 every import with no Wine, on Linux and on an Apple silicon Mac (CI, `c9f9c7d`: linked as a
 Mach-O x86-64 executable, run under Rosetta); all 432 tests of the workspace pass in the native

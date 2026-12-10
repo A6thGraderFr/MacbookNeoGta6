@@ -1,0 +1,11 @@
+[package]
+name = "mac-loader-metal"
+description = "D3D12 and DXGI over Metal, under mac-loader's GPU layer in the native macOS build (milestone 2, under way)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
