@@ -6,21 +6,29 @@ Mac-Loader is an x86-64 macOS program (Rosetta runs it on Apple silicon) that pr
 Windows platform the title's code expects by itself, on POSIX.
 
 **State (10 December 2026): Mac-Loader itself builds as a macOS program.** Every crate builds
-for `x86_64-apple-darwin`, and the loader's own Windows calls (175 symbols) are answered by
+for `x86_64-apple-darwin`, and the loader's own Windows calls (176 symbols) are answered by
 `crates/mac-loader-win32`: 74 forwarded to `mac-loader-native` through a thunk that moves the
-arguments from the C convention to Windows', 63 stand-ins that return each function's failure,
-and 38 written for macOS (`ReadProcessMemory` over `mach_vm_read_overwrite`, the keyboard, and
-the game window over AppKit with a `CAMetalLayer`). `mac-loader run` maps a program and binds
-every import with no Wine, on Linux and on an Apple silicon Mac (CI, `c9f9c7d`: linked as a
-Mach-O x86-64 executable, run under Rosetta); all 445 tests of the workspace pass in the native
-build on Linux. There is no game picture yet: Mac-Loader is writing the Metal backend
-(Direct3D 12 and DXGI over Metal, under the GPU layer, `crates/mac-loader-metal`). Its first
-step, the game window, is done. Its second, the device and the screen (a device, queues,
-fences and a swap chain over the window, up to a frame cleared and shown), is written and
-installed at start-up on a Mac; the Mac CI job runs it first. Buffers, textures and shaders
-come next. How it works and what was checked:
-`HANDOFF.md`, "This round: Mac-Loader itself, as a macOS program", "The game window on macOS"
-and "The Metal backend: the plan".
+arguments from the C convention to Windows', 62 stand-ins that return each function's failure,
+and 40 written for macOS (`ReadProcessMemory` over `mach_vm_read_overwrite`, the keyboard, the
+game window over AppKit with a `CAMetalLayer`, and the GPU's front door). `mac-loader run` maps
+a program and binds every import with no Wine, on Linux and on an Apple silicon Mac (CI,
+`c9f9c7d`: linked as a Mach-O x86-64 executable, run under Rosetta); all 460 tests of the
+workspace pass in the native build on Linux. There is no game picture yet: Mac-Loader is
+writing the Metal backend (Direct3D 12 and DXGI over Metal, under the GPU layer,
+`crates/mac-loader-metal`) in six steps:
+
+| Step | What | State |
+|---|---|---|
+| 1 | The game window | ✅ Done, seen on a Mac |
+| 2 | The device and the screen (device, queues, fences, a swap chain over the window, a frame cleared and shown) | ✅ Written; ⏳ first run on a Mac's GPU to come |
+| 3 | Memory (buffers, textures, heaps, descriptors, samplers, root signatures, copies) | ✅ Written; ⏳ first run on a Mac's GPU to come |
+| **4** | **Shaders** (Metal Shader Converter, pipeline states) | 👉 **Next** |
+| 5 | Command lists (draws, dispatches, barriers, queries) | ⬜ |
+| 6 | Mesh shaders, ray tracing, frame pacing | ⬜ |
+
+The backend is installed at start-up on a Mac; the Mac CI job runs its GPU tests and a frame
+cleared and shown. How it works and what was checked: `HANDOFF.md`, "This round: Mac-Loader
+itself, as a macOS program", "The game window on macOS" and "The Metal backend: the plan".
 
 **State of the runtime (9 December 2026): the bottom layers, the title's C runtime and the Windows API
 (`kernel32`) exist and are tested; Windows programs run natively; the game does not yet.**
@@ -335,18 +343,18 @@ ones, over `vm`, `section`, `image`, `teb`, `exception` and the host's threads a
    vectored handlers onto `exception::add_vectored_handler`. Files, events, waits and threads can
    use the code `kernel32` now has, and so can timers (its timer service) and worker threads
    (its thread pool); audio needs a macOS implementation.
-3. **Graphics: a Metal back end** in place of D3D12 through D3DMetal. `mac-loader-shader` already
-   builds for macOS; Apple's Metal Shader Converter can turn its DXIL into Metal IR. The D3D12
-   back end (`mac-loader-gpu`, 117k lines) has to be rewritten against Metal. This is the largest
-   item by far.
-4. **`KUSER_SHARED_DATA` on macOS** (done in `shared`): `0x7ffe0000` is inside the 4 GiB
-   `__PAGEZERO` a macOS binary gets by default, so Mac-Loader's binary must be linked with
-   `-pagezero_size 0x1000` for the page to go there (the start continues without it).
-   **Not set yet** for the `mac-loader` binary. It matters beyond this page too: `xmem` reserves
-   a 512 MiB cushion below 4 GiB for the title's 32-bit allocations, and that range is all
-   `__PAGEZERO` by default. The likely fix is one line in `apps/mac-loader/build.rs`
-   (`cargo:rustc-link-arg-bins=-Wl,-pagezero_size,0x1000` when the target is macOS), to be
-   tried on the Mac CI job.
+3. 🚧 **Graphics: the Metal backend, under way (steps 1 to 3 of 6 written, step 4 next).**
+   Instead of rewriting the D3D12 back end (`mac-loader-gpu`, 117k lines) against Metal,
+   `crates/mac-loader-metal` gives it a Direct3D 12 and DXGI made of Metal, under it: the game
+   window, the device and the screen, and memory are written; shaders (step 4) come next.
+   `mac-loader-shader` already builds for macOS, and Apple's Metal Shader Converter turns its
+   DXIL into Metal IR. This is the largest item by far; see the table at the top.
+4. ✅ **`KUSER_SHARED_DATA` and low memory on macOS** (done in `shared`, and for the
+   `mac-loader` binary at `a0ec62e`): `0x7ffe0000` is inside the 4 GiB `__PAGEZERO` a macOS
+   binary gets by default, so Mac-Loader's binary is linked with one page of page zero. It
+   matters beyond this page too: `xmem` reserves a 512 MiB cushion below 4 GiB for the title's
+   32-bit allocations, which the Mac CI job has seen reserved there. Mapping the shared page
+   for the title through `mac-loader run` is still to do.
 5. **The console-instruction loop.** Rosetta has no `clzero` (nor SSE4a's `extrq`/`insertq`):
    each one costs a signal and a dispatch, and the title zeroes memory with a `clzero` loop all
    through a frame. `mac-loader-loader`'s emulation already does a whole loop per exception;

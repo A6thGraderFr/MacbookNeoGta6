@@ -9,14 +9,15 @@
 ![macOS 15+](https://img.shields.io/badge/macOS-15%2B-black?logo=apple)
 ![Apple silicon](https://img.shields.io/badge/Apple%20silicon-Rosetta%202-555?logo=apple)
 ![Mac only](https://img.shields.io/badge/platform-Mac%20only-lightgrey?logo=apple)
-![Rust](https://img.shields.io/badge/Rust-254k%20lines-orange?logo=rust)
+![Rust](https://img.shields.io/badge/Rust-265k%20lines-orange?logo=rust)
 ![Windows functions rebuilt](https://img.shields.io/badge/Windows%20functions%20rebuilt-1%2C397-2ea44f)
-![Tests](https://img.shields.io/badge/tests-419%20passing-2ea44f)
+![Tests](https://img.shields.io/badge/tests-460%20passing-2ea44f)
+![Metal backend](https://img.shields.io/badge/Metal%20backend-3%20of%206%20steps%20written-blue?logo=apple)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
 
 Mac port by **[A6thGraderFr](https://github.com/A6thGraderFr)**
 
-[What it is](#-what-mac-loader-is) · [Where it stands](#-where-it-stands-december-2026) ·
+[What it is](#-what-mac-loader-is) · [Which step we are on](#-the-metal-backend-which-step-we-are-on) · [Where it stands](#-where-it-stands-december-2026) ·
 [How it works](#%EF%B8%8F-how-it-works-the-whole-machine) · [A call's journey](#-the-journey-of-one-windows-call) ·
 [Try it](#%EF%B8%8F-try-it) · [The Metal backend](#-the-metal-backend-mac-loaders-plan) · [The game window](#-the-game-window-new) ·
 [Things we found](#-interesting-things-we-found-along-the-way) · [Handoff](HANDOFF.md)
@@ -50,13 +51,35 @@ to the console's flavour of Windows. Here they go to Mac-Loader:
 
 > ⚠️ **No game picture yet.** The game draws with Direct3D 12. macOS has no Direct3D, so
 > Mac-Loader is writing the Metal backend that takes its place, in six steps
-> ([the plan](#-the-metal-backend-mac-loaders-plan)). Two are written: **the game window**, a
-> real Mac window with a Metal layer, and **the device and the screen**, a Direct3D 12 device,
-> queue and swap chain made of Metal that can clear a frame and show it. Until memory and
-> shaders come (steps 3 and 4), Mac-Loader starts, maps the game, binds every import and runs
-> its start-up, but cannot draw the game's frames.
+> ([the plan](#-the-metal-backend-mac-loaders-plan)). Three are written: **the game window**, a
+> real Mac window with a Metal layer; **the device and the screen**, a Direct3D 12 device,
+> queue and swap chain made of Metal that can clear a frame and show it; and **memory**:
+> buffers, textures, heaps, descriptors, root signatures and copies. Until shaders and draws
+> come (steps 4 and 5), Mac-Loader starts, maps the game, binds every import and runs its
+> start-up, but cannot draw the game's frames.
 > Even then, don't expect playable frame rates: the game was made for a console with 10 GB of
 > memory and a GPU about twice as fast as the Neo's.
+
+### 🎯 The Metal backend: which step we are on
+
+**Step 4 of 6 is next.** Steps 1 to 3 are written; step 1 has also been seen working on a Mac.
+
+```text
+ ✅ 1 window ─▶ ✅ 2 device + screen ─▶ ✅ 3 memory ─▶ 👉 4 shaders ─▶ ⬜ 5 command lists ─▶ ⬜ 6 the rest
+```
+
+| Step | What it gives | Status |
+|---|---|---|
+| 1 | **The game window**: a real Mac window with a Metal layer, the Mac's keys and mouse as Windows messages | ✅ **Done**, seen working on a Mac (CI) |
+| 2 | **The device and the screen**: Direct3D 12 and DXGI made of Metal, up to a frame cleared and shown | ✅ **Written**, builds for the Mac; ⏳ its first run on a Mac's GPU is still to come |
+| 3 | **Memory**: buffers, textures, heaps, descriptors, samplers, root signatures, copies | ✅ **Written**, builds for the Mac; ⏳ its first run on a Mac's GPU is still to come |
+| **4** | **Shaders**: the game's shaders through Apple's Metal Shader Converter; pipeline states | 👉 **Next: the step we are on** |
+| 5 | **Command lists**: draws, dispatches, barriers, queries: the first game picture | ⬜ Not started |
+| 6 | **The rest**: mesh shaders, ray tracing, frame pacing | ⬜ Not started |
+
+"Seen working on a Mac" means GitHub's Apple silicon runner ran it. Steps 2 and 3 run there in
+the Native port workflow's Mac job, on each push to `main` that touches code
+([tests and CI](#-tests-and-ci)); this page will say when they have been seen.
 
 **This repository contains no game files, code or assets.** You supply your own. Not affiliated
 with or endorsed by any game developer or publisher.
@@ -69,10 +92,10 @@ with or endorsed by any game developer or publisher.
 |---|---|
 | 🖥️ **Mac-Loader as a macOS program** | ✅ **Every crate builds for macOS, and it runs on a Mac.** The binary is `mac-loader`, an x86-64 macOS program that Rosetta runs. On GitHub's Apple silicon runner it linked (`Mach-O 64-bit executable x86_64`), then inspected, mapped and bound a Windows program exactly as on Linux. CI keeps it as a download (`mac-loader-macos-native`). |
 | 🦀 **The Windows API, rebuilt** (`mac-loader-native`) | ✅ 1,397 functions (561 from kernel32/kernelbase/ntdll, 836 from the C runtime): DLL loading, threads, timers, the thread pool, completion ports, exceptions. Tested on Linux and on an Apple silicon Mac. |
-| 🔌 **Mac-Loader's own Windows calls** (`mac-loader-win32`) | ✅ All 175 symbols its link asks for: 74 thunks into `mac-loader-native`, 63 stand-ins, 38 written for macOS (the keyboard and the game window among them). |
+| 🔌 **Mac-Loader's own Windows calls** (`mac-loader-win32`) | ✅ All 176 symbols its link asks for: 74 thunks into `mac-loader-native`, 62 stand-ins, 40 written for macOS (the keyboard, the game window and the GPU's front door among them). |
 | 📦 **Loading a Windows program** | ✅ `mac-loader run` maps it, binds every import (to Mac-Loader's Xbox code, to `mac-loader-native`, or to the program's own DLLs) and goes on into a title's start-up. |
-| 🧪 **Tests** | ✅ **445 passing, 0 failing** across the whole workspace in the native build. |
-| 🎨 **Graphics (Metal)** | 🚧 **Being written here now**, in six steps ([the plan](#-the-metal-backend-mac-loaders-plan)). Step 1, the game window, is done. **Step 2, the device and the screen, is new:** `D3D12CreateDevice` gives a Metal device, DXGI a swap chain over the game window, and a frame can be cleared and shown (`--example clear`). It builds for the Mac; the Mac CI job is the first to run it. Buffers, textures and shaders (steps 3 and 4) still answer "not implemented". |
+| 🧪 **Tests** | ✅ **460 passing, 0 failing** across the whole workspace in the native build. |
+| 🎨 **Graphics (Metal)** | 🚧 **Being written here now**: steps 1 to 3 of six written, **step 4 (shaders) next** ([where we are](#-the-metal-backend-which-step-we-are-on)). Step 1, the game window, is done and seen on a Mac. Step 2, the device and the screen: `D3D12CreateDevice` gives a Metal device, DXGI a swap chain over the game window, and a frame can be cleared and shown (`--example clear`). **Step 3, memory, is new:** buffers, textures and heaps over Metal, descriptors, samplers, root signatures and copies. Steps 2 and 3 build for the Mac; the Mac CI job is the first to run them on a GPU. Shaders and draws (steps 4 and 5) still answer "not implemented". |
 | 🪟 **The game window** | ✅ **New:** an `NSWindow` with a `CAMetalLayer`, made when the GPU layer or the title asks Windows for one. The Mac's keys, mouse, focus, resizing and close button reach the window as the Windows messages it expects ([the game window](#-the-game-window-new)). |
 | ⌨️ **Keyboard** | ✅ Read from macOS itself: from the game window's own key events once it exists (no permission needed), from Quartz before. The default keys drive the title's stand-in pad: WASD move, I/J/K/L look, Enter and Backspace for A and B ([controls](#%EF%B8%8F-controls-on-the-mac)). |
 | 🧱 **The title's low memory** | ✅ **Seen on a Mac:** the program keeps one page of page zero instead of macOS' 4 GiB, so the title's 32-bit allocations have room. On the Apple silicon CI runner its 512 MiB cushion was reserved below 4 GiB, and a program's start-up ran (`run --execute`) for the first time on a Mac. |
@@ -84,9 +107,9 @@ with or endorsed by any game developer or publisher.
 | | |
 |---|---|
 | 🧮 Windows functions rebuilt in Rust | **1,397** (561 + 836) |
-| 🔌 Windows symbols under Mac-Loader's own code | **175** (74 forwarded, 63 stand-ins, 38 written here) |
-| 📝 Rust in the project | **about 261,000 lines** in 14 crates. The GPU layer alone is 117,000; the shader translator 48,000; the Xbox emulation 28,000; the native runtime 26,000. |
-| 🧪 Tests | **445** in the native build (Linux), plus the Mac job's run of the runtime, the shim and three Windows programs under Rosetta (and now the Metal backend's GPU tests) |
+| 🔌 Windows symbols under Mac-Loader's own code | **176** (74 forwarded, 62 stand-ins, 40 written here) |
+| 📝 Rust in the project | **about 265,000 lines** in 14 crates. The GPU layer alone is 117,000; the shader translator 48,000; the Xbox emulation 28,000; the native runtime 26,000. |
+| 🧪 Tests | **460** in the native build (Linux), plus the Mac job's run of the runtime, the shim and three Windows programs under Rosetta, and the Metal backend's 16 GPU tests |
 | ▶️ Windows programs that run with no Wine | 3 programs and 3 DLLs: `hello.exe`, `winapi.exe`, and `everything.exe` with `plugin.dll`, `extra.dll`, `refuse.dll` |
 | 📏 What one call through the shim costs | about a dozen instructions on the fast path: a table load, one check, the argument moves, the call |
 
@@ -103,8 +126,9 @@ with or endorsed by any game developer or publisher.
 | **This round** | 🖥️ **Mac-Loader itself on macOS** | Every crate built for macOS; the Win32 shim; portable assembly; one calling convention everywhere; the rename to Mac-Loader; Mac only; a faster shim |
 | Then | ⌨️ **The keyboard and low memory** | Keys from macOS itself; one page of page zero, so the title's 32-bit allocations fit below 4 GiB |
 | Then | 🪟 **Metal, step 1: the game window** | A real Mac window with a Metal layer; AppKit on the main thread; the Mac's events as Windows messages |
-| **Now** | 🎨 **Metal, step 2: the device and the screen** | Direct3D 12 and DXGI made of Metal: the device, queues, fences, a swap chain over the window, a frame cleared and shown |
-| Next | 🎨 **Metal, steps 3 to 6** | Memory, shaders, command lists, then mesh shaders and ray tracing: the game's picture |
+| Then | 🎨 **Metal, step 2: the device and the screen** | Direct3D 12 and DXGI made of Metal: the device, queues, fences, a swap chain over the window, a frame cleared and shown |
+| **Now** | 📦 **Metal, step 3: memory** | Buffers, textures and heaps over Metal; descriptors, samplers and root signatures; copies between them |
+| Next | 🎨 **Metal, steps 4 to 6** | Shaders, command lists, then mesh shaders and ray tracing: the game's picture |
 
 ---
 
@@ -130,9 +154,9 @@ with or endorsed by any game developer or publisher.
                  │ Mac-Loader's own      │                          ▼
                  ▼                       │          ┌───────────────────────────────┐
  ┌───────────────────────────────┐       │          │  🎨 THE METAL BACKEND          │
- │ mac-loader-win32  (the shim)  │       │          │  written here, step by step;  │
- │  C convention → Windows' one; │       │          │  the window is done, and the  │
- │  stand-ins for the rest       │       │          │  device comes next            │
+ │ mac-loader-win32  (the shim)  │       │          │  written here, step by step:  │
+ │  C convention → Windows' one; │       │          │  window, device and memory    │
+ │  stand-ins for the rest       │       │          │  written; shaders come next   │
  └───────────────┬───────────────┘       │          └───────────────────────────────┘
                  ▼                       ▼
  ┌──────────────────────────────────────────────────────────────────────────────┐
@@ -173,7 +197,7 @@ Two things in that picture are easy to miss:
 | `mac-loader-formats` | 5,900 | The console's file formats |
 | `mac-loader-loader` | 5,600 | Maps the title, binds its imports, finds and patches its functions |
 | `mac-loader-core` | 1,300 | Shared plumbing: settings, logging, languages, portable assembly helpers |
-| `mac-loader-metal` | 4,200 | **The Metal backend** (new): Direct3D 12 and DXGI as Rust objects over Metal, under the GPU layer |
+| `mac-loader-metal` | 8,600 | **The Metal backend** (new): Direct3D 12 and DXGI as Rust objects over Metal, under the GPU layer |
 | `mac-loader-win32` | 2,800 | **The shim**: every Windows symbol Mac-Loader's own code imports, the keyboard, the game window, the GPU's front door |
 | `mac-loader-pe` | 600 | Reads PE files |
 | `mac-loader-tracy` | 500 | Optional profiler hooks |
@@ -252,8 +276,8 @@ in `eax`, where both conventions put the result.
 arguments, gives a thread it has never seen a TEB of its own (Windows gives every thread one),
 looks the function up if needed, and joins the fast path.
 
-Most of the other symbols (63) are **stand-ins**: `mov edi, index; jmp missing`. `missing` logs the first
-call (`mac-loader-win32: D3D12SerializeRootSignature is not there in the native macOS build (returns 0x80004001)`),
+Most of the other symbols (62) are **stand-ins**: `mov edi, index; jmp missing`. `missing` logs the first
+call (`mac-loader-win32: D3DCompile is not there in the native macOS build (returns 0x80004001)`),
 sets `ERROR_CALL_NOT_IMPLEMENTED`, and returns exactly what the real function returns when it
 fails. So Mac-Loader's code takes the path it already has for "that did not work".
 
@@ -265,11 +289,11 @@ fails. So Mac-Loader's code takes the path it already has for "that did not work
 </details>
 
 <details>
-<summary><b>All 63 stand-ins, by what they answer</b> (click to open)</summary>
+<summary><b>All 62 stand-ins, by what they answer</b> (click to open)</summary>
 
 | Answer | Functions |
 |---|---|
-| `E_NOTIMPL` (Direct3D 12: root signatures and the debug layer, for the Metal backend's later milestones) | `D3D12GetDebugInterface`, `D3D12SerializeRootSignature`, `D3D12SerializeVersionedRootSignature`, `D3DCompile`, `DwmSetWindowAttribute`, `GetDpiForMonitor` |
+| `E_NOTIMPL` (Direct3D 12's debug layer and run-time compiler, COM marshaling, window chrome) | `CoCreateFreeThreadedMarshaler`, `D3D12GetDebugInterface`, `D3DCompile`, `DwmSetWindowAttribute`, `GetDpiForMonitor` |
 | `INVALID_HANDLE_VALUE` | `CreateToolhelp32Snapshot`, `DialogBoxIndirectParamW`, `PowerCreateRequest`, `SetupDiGetClassDevsW` |
 | `ERROR_DEVICE_NOT_CONNECTED` (no controller) | `XInputGetState`, `XInputSetState` |
 | `GDI_ERROR` (no system font) | `GetGlyphIndicesW`, `GetGlyphOutlineW` |
@@ -282,7 +306,7 @@ fails. So Mac-Loader's code takes the path it already has for "that did not work
 </details>
 
 <details>
-<summary><b>The 38 written for macOS</b> (click to open)</summary>
+<summary><b>The 40 written for macOS</b> (click to open)</summary>
 
 | Function | How |
 |---|---|
@@ -291,7 +315,7 @@ fails. So Mac-Loader's code takes the path it already has for "that did not work
 | `mac_loader_handle_into_fd`, `mac_loader_fd_to_handle` | Turn a Windows file handle from `mac-loader-native` into a macOS file descriptor and back, so `std::fs::File` and Windows handles mix (`mac_loader_core::os`). |
 | `GetAsyncKeyState`, `MapVirtualKeyW`, `MapVirtualKeyExW`, `GetKeyboardLayout`, `GetForegroundWindow`, `GetWindowThreadProcessId` (new) | **The keyboard** (`crates/mac-loader-win32/src/keyboard.rs`). A key's state comes from Quartz's `CGEventSourceKeyState`, by its Mac key code. Mac key codes name places on the keyboard, as Windows scan codes do, so W, A, S and D are the same four keys on any layout. Scan codes, virtual keys and characters follow the US layout. Once the game window exists, keys come from its own key events instead, and count only while it has the focus. Before any window, "the window in front" is always this process's, so keys are read whichever app is in front. |
 | `RegisterClassExW`, `CreateWindowExW`, `AdjustWindowRect`, `LoadCursorW`, `GetMessageW`, `PeekMessageW`, `TranslateMessage`, `DispatchMessageW`, `SendMessageW`, `PostMessageW`, `CallWindowProcW`, `DefWindowProcW`, `GetWindowLongPtrW`, `SetWindowLongPtrW`, `SetPropW`, `GetPropW`, `RemovePropW`, `GetClientRect`, `IsWindowVisible`, `IsIconic`, `SetWindowTextW` (new) | **The game window** (`crates/mac-loader-win32/src/window.rs` and `window/appkit.rs`). An `NSWindow` whose content view is a `CAMetalLayer`, made on the main thread for the thread that asks; per-thread message queues; the Mac's keys, mouse, focus, size and close button as Windows messages ([more](#-the-game-window-new)). |
-| `D3D12CreateDevice`, `CreateDXGIFactory1`, `CreateDXGIFactory2` (new) | **The GPU's front door** (`crates/mac-loader-win32/src/graphics.rs`). Each calls the backend the program installs (D3D12 over Metal, milestone 2, under way); without one it fails as the stand-in did, `E_NOTIMPL`. |
+| `D3D12CreateDevice`, `CreateDXGIFactory1`, `CreateDXGIFactory2`, `D3D12SerializeRootSignature`, `D3D12SerializeVersionedRootSignature` (new) | **The GPU's front door** (`crates/mac-loader-win32/src/graphics.rs`). Each calls the backend the program installs (D3D12 over Metal); without one it fails as the stand-in did, `E_NOTIMPL`. |
 | `mac_loader_d3d12ma_create`, `_texture`, `_bytes`, `_blocks` | The GPU memory allocator's entry points (a C++ library on Windows). Placeholders that say "no allocator", so the GPU layer keeps to plain resources. |
 
 On Linux, which is used only for development and CI, the same copies use `process_vm_readv`
@@ -441,14 +465,15 @@ efficiency cores, and no fan. What Mac-Loader does about that:
 | **One calling convention everywhere** (`extern "win64"` for every function the title or `mac-loader-native` calls back) | ✅ **Done (new)** |
 | **The project renamed to Mac-Loader**, Mac only | ✅ **Done (new)** |
 | Controllers, mouse look and system fonts on macOS | ⏳ Stand-ins today |
-| **The Metal backend, step 2: the device and the screen** (Direct3D 12 and DXGI over Metal, up to a cleared frame on screen) | ✅ **Written (new)**: builds for the Mac, its feature answers and formats tested on Linux; its GPU tests and `--example clear` run in the Mac CI job |
-| The Metal renderer in place of Direct3D 12 | 🚧 Being written here: steps 1 and 2 written, step 3 (memory) next |
+| **The Metal backend, step 2: the device and the screen** (Direct3D 12 and DXGI over Metal, up to a cleared frame on screen) | ✅ **Written**: builds for the Mac, its feature answers and formats tested on Linux; its GPU tests and `--example clear` run in the Mac CI job |
+| **The Metal backend, step 3: memory** (buffers, textures, heaps, descriptors, samplers, root signatures, copies) | ✅ **Written (new)**: builds for the Mac, its layouts and root signatures tested on Linux; its 8 new GPU tests run in the Mac CI job |
+| The Metal renderer in place of Direct3D 12 | 🚧 Being written here: steps 1 to 3 written, **step 4 (shaders) next** |
 
 ### ⏳ What is not done yet
 
 | Not yet | What it means |
 |---|---|
-| 🎨 **The Metal backend, steps 3 to 6** | The device and the swap chain are there; buffers, textures, shaders, draws and copies still answer `E_NOTIMPL`, so the game draws nothing yet. This is the largest single piece. Mac-Loader writes it now, under the GPU layer, in six steps; the window and the device were the first two ([the plan](#-the-metal-backend-mac-loaders-plan)). |
+| 🎨 **The Metal backend, steps 4 to 6** | The device, the swap chain and the memory are there; shaders, pipelines, draws and dispatches still answer `E_NOTIMPL`, so the game draws nothing yet. This is the largest single piece. Mac-Loader writes it now, under the GPU layer, in six steps; the window, the device and memory were the first three ([where we are](#-the-metal-backend-which-step-we-are-on)). |
 | 🪟 **The window's last pieces** | The title's own window calls (only `CreateWindowExW` has a Mac-Loader entry for the title so far), and window placement (`SetWindowPos` and friends) for the Windows way of Alt+Enter. On the Mac, Option+Return uses macOS' own full screen meanwhile. |
 | 🎮 **Controllers** | XInput says "not connected"; HID is a stand-in. macOS's Game Controller framework is the natural replacement. (The keyboard is done.) |
 | 🖱️ **Mouse look** | The window's mouse messages are there now (buttons, moves, the wheel). Mouse-and-keyboard's camera reads Windows raw input (`WM_INPUT`) and holds the pointer (`ClipCursor`, `ShowCursor`); those are still stand-ins. |
@@ -731,7 +756,7 @@ touches code:
   - the runtime's tests, debug and release;
   - the three Windows programs;
   - the shim's tests;
-  - **all 445 tests of the workspace** in the native build;
+  - **all 460 tests of the workspace** in the native build;
   - then `mac-loader --help`, `inspect` and `run` on `hello.exe`.
 - **An Apple silicon Mac, under Rosetta:**
   - the runtime's tests (one thread, then many);
@@ -775,12 +800,12 @@ object with the same vtable is what a call like `device.CreateCommittedResource(
 
 | Step | What | State |
 |---|---|---|
-| 1 | **The game window**: an `NSWindow` with a `CAMetalLayer`, AppKit on the main thread, the Mac's events as Windows messages | ✅ Done ([the game window](#-the-game-window-new)) |
+| 1 | **The game window**: an `NSWindow` with a `CAMetalLayer`, AppKit on the main thread, the Mac's events as Windows messages | ✅ Done, seen on a Mac ([the game window](#-the-game-window-new)) |
 | 2 | **The device and the screen**: the device over `MTLDevice`, command queues and fences, the feature answers for the A18 Pro, the DXGI adapter (its name, its unified memory as the budget), and a swap chain over the window's layer. First goal: one frame cleared to a colour, on screen | ✅ Written (`crates/mac-loader-metal`, `--example clear`); ⏳ to be seen on a Mac |
-| 3 | **Memory**: buffers, textures and heaps over `MTLBuffer`, `MTLTexture`, `MTLHeap`; descriptor heaps as Metal argument buffers; root signatures | |
-| 4 | **Shaders**: the translator's DXIL through Apple's Metal Shader Converter into Metal libraries; pipeline states | |
-| 5 | **Command lists**: draws, dispatches, copies, clears, barriers, queries | |
-| 6 | **The rest the game uses**: mesh shaders and ray tracing (the A18 Pro has both in hardware), enhanced barriers, frame pacing | |
+| 3 | **Memory**: buffers, textures and heaps over `MTLBuffer`, `MTLTexture`, `MTLHeap`; upload and readback through unified memory; descriptor heaps with the shaders' entries in a Metal buffer; samplers; root signatures; copies and depth clears | ✅ Written (`crates/mac-loader-metal`; 16 GPU tests in the Mac job); ⏳ to be seen on a Mac |
+| **4** | **Shaders**: the translator's DXIL through Apple's Metal Shader Converter into Metal libraries; pipeline states | 👉 **Next** |
+| 5 | **Command lists**: draws, dispatches, root arguments, barriers, UAV clears, queries | ⬜ |
+| 6 | **The rest the game uses**: mesh shaders and ray tracing (the A18 Pro has both in hardware), enhanced barriers, frame pacing | ⬜ |
 
 Where the native build meets the GPU today:
 
@@ -788,8 +813,10 @@ Where the native build meets the GPU today:
 |---|---|
 | `mac-loader-gpu/src/host.rs`, `D3D12CreateDevice` | The front door: the shim hands it to the Metal backend, which `mac-loader` installs at start-up. A Metal device comes back. |
 | `CreateDXGIFactory1/2` (`host.rs`, `mac-loader-shader/src/emit/host.rs`) | The backend's factory: one adapter, and a swap chain over the window's layer (`mac_loader_win32::window::metal_layer(hwnd)`). |
-| Resources, heaps, root signatures, pipelines, draws, copies, queries | Not written yet (steps 3 to 6). Each such method fails as the API does and says so once in the log (`mac-loader-metal: <method> is not written yet`), which is the list of what to write next. |
-| `D3D12SerializeRootSignature`, `D3D12SerializeVersionedRootSignature`, `D3DCompile` | `E_NOTIMPL`. |
+| Resources, heaps, descriptors, samplers, root signatures, copies | Written (step 3): Metal buffers, textures and heaps behind the same interfaces. |
+| Pipelines, draws, dispatches, queries | Not written yet (steps 4 to 6). Each such method fails as the API does and says so once in the log (`mac-loader-metal: <method> is not written yet`), which is the list of what to write next. |
+| `D3D12SerializeRootSignature`, `D3D12SerializeVersionedRootSignature` | The backend writes D3D12's own root signature blob. |
+| `D3DCompile` | `E_NOTIMPL`. |
 | `mac_loader_d3d12ma_*` (`texheap.rs`) | No GPU memory allocator: the layer falls back to committed resources. |
 | `target/shader-replace/` (`apps/mac-loader/build.rs`) | Hand-written replacement shaders, compiled to DXIL by `dxc` on Windows; skipped with a warning on macOS. |
 | `mac-loader-gpu/src/safecopy.rs` | The fault-safe copy routines are portable assembly now and run on macOS. |
@@ -935,6 +962,21 @@ Rebuilding Windows one function at a time means meeting all its odd corners. A f
 - 🏗️ **A build step that needed a Windows tool.** The build compiled hand-written shaders with
   Microsoft's `dxc` on every build. A fresh Mac checkout has no `dxc`, so the very first Mac CI
   build would have failed before compiling a line of Rust. Off Windows it is now a warning.
+
+### 🆕 Found writing the Metal backend's memory (step 3)
+
+- 🔗 **A Rust COM object calls Windows.** The `windows-core` crate's COM objects bring a
+  free-threaded marshaler, which calls `CoCreateFreeThreadedMarshaler`, `GetProcessHeap` and
+  `HeapAlloc`. Nothing provides those on a Mac, so the backend would not have linked there. The
+  shim answers them now, and Linux's tests link the same way, so this cannot hide again.
+- 📍 **Metal trusts a placement offset.** Placing a buffer at an offset past a Metal heap's end
+  gives a broken buffer, not an error. D3D12 refuses it, so the backend checks the offset
+  itself before it asks Metal.
+- 🧊 **A tiny compressed texture is one block.** A 2×2 level of a BC texture still takes a
+  whole 4×4 block in D3D12's layout, but Metal wants the copy's size to be the level's own
+  2×2. The copy clamps it.
+- 🎛️ **Metal allows few samplers.** Every distinct sampler is a GPU object and a device can
+  hold only so many, so the backend keeps one per description and shares it, as drivers do.
 
 More of these, with details and where they live in the code, are in
 **[HANDOFF.md](HANDOFF.md#-field-notes-interesting-things-found-along-the-way)**.
