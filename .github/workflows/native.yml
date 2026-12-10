@@ -63,6 +63,13 @@ jobs:
           target/native/debug/mac-loader --help
           target/native/debug/mac-loader inspect crates/mac-loader-native/tests/fixtures/hello.exe --imports
           MAC_LOADER_SHADER_REPLACE=target/no-shaders target/native/debug/mac-loader run crates/mac-loader-native/tests/fixtures/hello.exe
+      - name: Start a Windows program's run natively (the title's low memory)
+        run: |
+          # A test program stops at the hook search ("no table of the pieces' functions"),
+          # past the start-up that matters here: the 32-bit cushion below 4 GiB.
+          out=$(MAC_LOADER_SHADER_REPLACE=target/no-shaders timeout 120 target/native/debug/mac-loader run --execute crates/mac-loader-native/tests/fixtures/hello.exe 2>&1 || true)
+          echo "$out" | tail -40
+          echo "$out" | grep -q "reserved low-4GiB cushion" || { echo "::error::no cushion below 4 GiB for the title's 32-bit allocations"; exit 1; }
 
   macos-rosetta:
     runs-on: macos-latest
@@ -109,3 +116,14 @@ jobs:
           name: mac-loader-macos-native
           path: target/x86_64-apple-darwin/release/mac-loader
           if-no-files-found: error
+      - name: Start a Windows program's run on the Mac (the title's low memory)
+        run: |
+          bin=target/x86_64-apple-darwin/release/mac-loader
+          # One page of page zero (apps/mac-loader/build.rs), not macOS' default 4 GiB.
+          otool -l "$bin" | grep -A5 "segname __PAGEZERO"
+          otool -l "$bin" | grep -A5 "segname __PAGEZERO" | grep -q "vmsize 0x0000000000001000" || { echo "::error::__PAGEZERO is not one page"; exit 1; }
+          # A test program stops at the hook search, past the 32-bit cushion below 4 GiB.
+          # (macOS has no `timeout`: perl's alarm stands in.)
+          out=$(MAC_LOADER_SHADER_REPLACE=target/no-shaders perl -e 'alarm 120; exec @ARGV' "$bin" run --execute crates/mac-loader-native/tests/fixtures/hello.exe 2>&1 || true)
+          echo "$out" | tail -40
+          echo "$out" | grep -q "reserved low-4GiB cushion" || { echo "::error::no cushion below 4 GiB for the title's 32-bit allocations"; exit 1; }

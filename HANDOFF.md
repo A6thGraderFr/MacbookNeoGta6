@@ -91,6 +91,24 @@ The commits: `204b396` (the loader as a native macOS program, before the rename)
 (the rename, Mac only, the faster shim). Both are on `main` and on
 `claude/intelligent-goodall-9g1pou`.
 
+> 🆕 **Latest: the Mac keyboard and the title's low memory.**
+>
+> - ⌨️ **The keyboard works natively.** Six of the shim's stand-ins are now real:
+>   `GetAsyncKeyState`, `MapVirtualKeyW`/`ExW`, `GetKeyboardLayout`, `GetForegroundWindow` and
+>   `GetWindowThreadProcessId`. A key's state comes from macOS' Quartz
+>   (`CGEventSourceKeyState`), so the input code's polled keys reach the title. With no
+>   controller they drive the stand-in pad (WASD move, IJKL look, Enter/Backspace for A/B; the
+>   README has the whole table), and `MAC_LOADER_MNK=1` gives Darner's layout. See
+>   [the keyboard](#%EF%B8%8F-the-keyboard-on-macos).
+> - 🧱 **The title's low memory.** The `mac-loader` binary is now linked with one page of page
+>   zero (`-pagezero_size 0x1000`) instead of macOS' default 4 GiB, and keeps its own image at
+>   4 GiB (`-image_base 0x100000000`). That leaves the bottom 4 GiB free for the title's 32-bit
+>   allocations (`xmem`'s 512 MiB cushion) and Windows' shared page at `0x7ffe0000`. CI now
+>   checks both on the Mac: `otool` must show a one-page `__PAGEZERO`, and `run --execute`
+>   must log the cushion.
+> - The counts are now **73 forwarded, 88 stand-ins, 14 written here**, and **427 tests** across
+>   the workspace pass (the keyboard adds 8).
+
 ## 🧭 Where everything stands
 
 | Road | What works | Ran on a Mac? | Next |
@@ -215,6 +233,51 @@ that exists and is tested on Windows.
   the runtime.
 - Four `mac_loader_d3d12ma_*` entry points. The GPU memory allocator is a C++ library on
   Windows; here they say "no allocator", with their out pointers zeroed.
+
+### ⌨️ The keyboard on macOS
+
+`crates/mac-loader-win32/src/keyboard.rs` (new) turns six keyboard stand-ins into real
+functions. This is how the title's keys travel:
+
+1. `mac-loader-hle`'s `gameinput` poll thread asks `GetForegroundWindow` and
+   `GetWindowThreadProcessId` whether the window in front is this process's. With no window
+   yet, the keyboard answers yes: a pseudo-window `0x4D414357` that belongs to this process.
+   `MAC_LOADER_MAC_KEYBOARD=0` makes it answer no, which turns the keyboard off.
+2. It then calls `GetAsyncKeyState` for every virtual key from 0x08 to 0xFE. The keyboard
+   looks each one up in a table of about 110 keys, as (virtual key, Windows scan code, Mac key
+   code). It asks Quartz, `CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState,
+   code)`, and answers `0x8000` while the key is held. Some keys are special:
+   - plain Shift, Ctrl and Alt are either side;
+   - Enter is either Return or the keypad's Enter;
+   - the mouse buttons go to `CGEventSourceButtonState`.
+3. For each held key it calls `MapVirtualKeyW(vk, MAPVK_VK_TO_VSC_EX)` for the scan code,
+   with `0xE0` for the extended keys. The stand-in pad and mouse-and-keyboard read letters by
+   their scan code, meaning their place on the keyboard.
+
+Why the places line up: Mac key codes (`kVK_ANSI_W` and the rest) name physical places, as
+Windows scan codes do. So "W" in the table is the key at W's place on any layout, and an
+AZERTY player's movement keys are ZQSD, as on Windows. Virtual keys and characters follow the
+US layout. `GetKeyboardLayout` answers US English, and `MapVirtualKeyExW` ignores its layout.
+
+**The permission.** macOS may treat reading the keyboard as "input monitoring". On the first
+read the keyboard calls `CGPreflightListenEventAccess()`. If that says no, it calls
+`CGRequestListenEventAccess()` (which shows macOS' prompt and lists the program in System
+Settings) and logs what to do. Which program gets listed depends on how Mac-Loader was started
+(usually the terminal app). Apple's documentation does not say whether
+`CGEventSourceKeyState` itself needs the permission, so this has to be seen on a real Mac.
+
+**Its tests** (8, in the module):
+- W/A/S/D/Q/Z have their US scan codes, both ways;
+- the extended keys carry the prefix;
+- plain Shift, Ctrl and Alt map to either side;
+- characters follow the US layout;
+- the table lists every virtual key, scan code and Mac key once (Enter twice, by design);
+- "our window" is in front and belongs to this process;
+- a number that is no virtual key is never down;
+- off the Mac, no key is ever down.
+
+The last test does not run on the Mac CI. There the first read could put up the permission
+prompt, which nobody would answer.
 
 **Its tests** (`crates/mac-loader-win32/tests/`, 4):
 - `CreateFileW` called with all seven arguments through the shim;
@@ -378,11 +441,14 @@ Tests that failed along the way, and their fixes:
   but `run` without `--execute` reaches little of the code they speed up.
 - **The loader's threads on a Mac.** They get TEBs from the slow path. The title's threads get
   thread notifications. Both are tested on Linux only.
-- **Low memory.** The binary is linked with macOS's default 4 GiB `__PAGEZERO`, so the title's
-  32-bit cushion and `KUSER_SHARED_DATA` cannot go where they go on Linux. On the Mac, expect
-  `xmem`'s `reserved low-4GiB cushion` line to be missing from the log: the reservation fails
-  quietly, and 32-bit allocations then have nowhere to go. That lasts until
-  `-pagezero_size 0x1000` is added (next steps, item 3).
+- **Low memory, on the Mac.** The binary is now linked with one page of page zero
+  (`apps/mac-loader/build.rs`). The Mac CI job checks `otool`'s `__PAGEZERO` and runs
+  `run --execute`, whose log must show `reserved low-4GiB cushion`. Before the flag, that line
+  would have been missing on a Mac: the reservation fails quietly. The first CI run with the
+  flag is the first time macOS and Rosetta run a binary laid out this way.
+- **The keyboard on a real Mac.** Its table and plumbing are tested on Linux. Whether Quartz
+  needs Input Monitoring for `CGEventSourceKeyState`, and the keys under Rosetta, can only be
+  seen on a Mac with someone typing.
 
 ## 🎨 Notes for the Metal backend
 
@@ -428,7 +494,7 @@ Each layer stands on the ones above it in this table. Line counts include each l
 | 3 | Whole programs | `examples/run.rs`, `tests/run_example.rs` | | 5 | Load, bind, run, exit with the program's code; the program's own DLLs from beside it |
 | 4 | kernel32 | `src/kernel32.rs`, `src/kernel32/` | 10,580 | 26 (25 off a Mac) | 561 functions: the Windows API itself (below) |
 | 5 | **…its newer parts** | `kernel32/{timer,pool,port,mapping,resource}.rs`, the loader in `module.rs` | (in the 10,580) | (in the 26) | Timers, the thread pool, completion ports, mappings, resources, DLLs, QoS, abandoned mutexes |
-| 6 | **The loader itself on it** 🆕 | `crates/mac-loader-win32`, `mac-loader-core/src/{lib,os}.rs`, `third_party/` | 739 (the shim) | 4 (the shim) + the workspace's 419 | Mac-Loader's own 175 Windows imports answered: 73 forwarded, 94 stand-ins, 8 written for macOS |
+| 6 | **The loader itself on it** 🆕 | `crates/mac-loader-win32`, `mac-loader-core/src/{lib,os}.rs`, `third_party/` | 739 (the shim) | 4 (the shim) + the workspace's 419 | Mac-Loader's own 175 Windows imports answered: 73 forwarded, 88 stand-ins, 14 written for macOS (8 at first; then the keyboard's 6) |
 
 The whole crate is about 25,900 lines. `mac_loader_native::bind(dll, symbol)` finds any import in the
 C runtime first, then in kernel32, so a program can import a function from whichever DLL
@@ -808,13 +874,14 @@ systems. These are the ones worth remembering, grouped by where they came from.
 2. **Download `mac-loader-macos-native`** from that run and run it on the MacBook Neo:
    `mac-loader run hello.exe`, then `inspect` on the game's executable, then `census` on the
    game folder. `census` says which of the game's imports are covered.
-3. **Give the title its low memory on macOS.** A macOS x86-64 binary gets a 4 GiB `__PAGEZERO`
-   by default, and that is exactly where `xmem` reserves the title's 512 MiB cushion for 32-bit
-   allocations (`at=0x10000` in the Linux log) and where `KUSER_SHARED_DATA` (`0x7ffe0000`)
-   belongs. Link the `mac-loader` binary with `-pagezero_size 0x1000`: one line in
-   `apps/mac-loader/build.rs`, `cargo:rustc-link-arg-bins=-Wl,-pagezero_size,0x1000` when
-   `CARGO_CFG_TARGET_OS` is `macos`. Not done yet, because only the Mac job can show that the
-   link accepts it and Rosetta runs the result.
+3. ✅ **The title's low memory on macOS: done** (one page of page zero, the image kept at
+   4 GiB; CI checks it). If the Mac job's "low memory" step fails, read which check failed:
+   - the `otool` check means the linker ignored the flag;
+   - a missing cushion line means the reservation below 4 GiB still failed. Check
+     `mac-loader-native`'s `VirtualAlloc2` with an address ceiling on macOS first.
+   
+   The KUSER_SHARED_DATA page is mapped by `mac-loader-native`'s `process::load`, which
+   `mac-loader run` does not use yet. Mapping it for the title is a next step of its own.
 
 **The picture (the owner's part):**
 
@@ -825,8 +892,11 @@ systems. These are the ones worth remembering, grouped by where they came from.
 
 **Everything around the picture (can be done here, without a Mac):**
 
-6. **Input:** macOS's Game Controller framework behind `XInputGetState` and the HID calls,
-   or straight into `mac-loader-hle`'s `gameinput` module (which already has a SDL path).
+6. **Input:** ✅ the keyboard is done. Next is macOS's Game Controller framework behind
+   `XInputGetState` and the HID calls, or straight into `mac-loader-hle`'s `gameinput` module
+   (which already has a SDL path). The mouse comes with the window: mouse-and-keyboard reads
+   raw input from the game window's messages. Once a window exists, its focus should replace
+   the keyboard's "always in front" answer.
 7. **Fonts:** Core Text glyph outlines for the button-prompt redraw, then turn its two tests
    back on for macOS.
 8. **The rest of the game's imports**, in the order `census` lists them: C++ exceptions and
@@ -896,6 +966,28 @@ systems. These are the ones worth remembering, grouped by where they came from.
 Everything below is the working record, section by section, kept for the details: file names,
 the reasoning behind each change, what was checked and how. The newest section is the first:
 "Done (native port, layer 6: Mac-Loader itself on macOS)".
+
+## Done (the Mac keyboard; one page of page zero)
+- `crates/mac-loader-win32/src/keyboard.rs` (new): `GetAsyncKeyState` over Quartz
+  (`CGEventSourceKeyState`, `CGEventSourceButtonState`), about 110 keys as (virtual key, scan
+  code, Mac key code), plain Shift/Ctrl/Alt as either side, Enter as either Enter.
+  `MapVirtualKeyW`/`ExW` for all five map types with the US layout; `GetKeyboardLayout` as US
+  English. `GetForegroundWindow` answers a pseudo-window of this process (`0x4D414357`) unless
+  `MAC_LOADER_MAC_KEYBOARD=0`; `GetWindowThreadProcessId` answers this process and the calling
+  thread for it. On the first read, `CGPreflightListenEventAccess`, then
+  `CGRequestListenEventAccess` and a warning if it is not allowed. Linked against
+  CoreGraphics on macOS; off the Mac no key is down.
+- `crates/mac-loader-win32/src/lib.rs`: the six out of `stand_ins!` (88 left, renumbered),
+  `pub mod keyboard`.
+- `apps/mac-loader/build.rs`: on macOS, `-Wl,-pagezero_size,0x1000` and
+  `-Wl,-image_base,0x100000000` for the binary.
+- `.github/workflows/native.yml`: both jobs run `run --execute hello.exe` and require the
+  `reserved low-4GiB cushion` line (Linux with `timeout`, the Mac with perl's `alarm`). The
+  Mac job also requires a one-page `__PAGEZERO` from `otool -l`. That step comes after the
+  binary is kept, so a failure still leaves the download.
+- **Tests:** 427 of 427 across the workspace in the native build on Linux (the keyboard's 8
+  new); clippy clean for the shim on Linux and `x86_64-apple-darwin`; `cargo check` of the
+  program for `x86_64-apple-darwin` clean.
 
 ## Done (native port, layer 6: Mac-Loader itself on macOS; the rename; Mac only)
 - **`204b396`, the loader as a native macOS program** (230 files; 70,000 of the added lines are

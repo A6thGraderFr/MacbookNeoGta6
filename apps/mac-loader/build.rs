@@ -33,6 +33,15 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");
     }
+    // The native macOS build: the title's low memory. A macOS x86-64 program gets a 4 GiB
+    // no-access `__PAGEZERO` by default, and that is where the title's 32-bit allocations go
+    // (`xmem`'s cushion below 4 GiB) and Windows' shared page belongs (`0x7ffe0000`). One page
+    // of page zero, as on Windows; the program itself still starts at 4 GiB, below the
+    // title's image (0x140000000), and leaves the low 4 GiB to the title.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rustc-link-arg-bins=-Wl,-pagezero_size,0x1000");
+        println!("cargo:rustc-link-arg-bins=-Wl,-image_base,0x100000000");
+    }
     // The build the command line and `zip-logs` name: the tag the checkout is
     // at, with -dirty for local changes (`git describe`);
     // MAC_LOADER_RELEASE_VERSION for a build whose sources have no git (a release
