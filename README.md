@@ -1,201 +1,293 @@
 <div align="center">
 
-# 🍎 MacbookNeoGta6
+# 🍎 Mac-Loader
 
-**Mac-Loader on an Apple silicon Mac, aimed at the 8 GB MacBook Neo (A18 Pro)**
+**Xbox Series titles as a real macOS program: no Wine, no Windows.**<br>
+**Aimed at the 8 GB MacBook Neo (A18 Pro: 2 performance + 4 efficiency cores).**
 
 [![Native port](https://github.com/A6thGraderFr/MacbookNeoGta6/actions/workflows/native.yml/badge.svg)](https://github.com/A6thGraderFr/MacbookNeoGta6/actions/workflows/native.yml)
-[![Mac kit](https://github.com/A6thGraderFr/MacbookNeoGta6/actions/workflows/mac-kit.yml/badge.svg)](https://github.com/A6thGraderFr/MacbookNeoGta6/actions/workflows/mac-kit.yml)
-![macOS 15.4+](https://img.shields.io/badge/macOS-15.4%2B-black?logo=apple)
+![macOS 15+](https://img.shields.io/badge/macOS-15%2B-black?logo=apple)
 ![Apple silicon](https://img.shields.io/badge/Apple%20silicon-Rosetta%202-555?logo=apple)
-![Rust](https://img.shields.io/badge/Rust-mac--loader--native-orange?logo=rust)
+![Mac only](https://img.shields.io/badge/platform-Mac%20only-lightgrey?logo=apple)
+![Rust](https://img.shields.io/badge/Rust-254k%20lines-orange?logo=rust)
 ![Windows functions rebuilt](https://img.shields.io/badge/Windows%20functions%20rebuilt-1%2C397-2ea44f)
-![Tests](https://img.shields.io/badge/tests-96%20Linux%20%C2%B7%2097%20Mac-2ea44f)
+![Tests](https://img.shields.io/badge/tests-419%20passing-2ea44f)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
 
 Mac port by **[A6thGraderFr](https://github.com/A6thGraderFr)**
 
-[Quick start](#-quick-start-mac) · [What changes](#-what-this-fork-changes) ·
-[No Wine](#-running-without-wine-in-progress) · [Things we found](#-interesting-things-we-found-along-the-way) ·
-[Handoff](HANDOFF.md) · [Credits](#-credits-and-license)
+[What it is](#-what-mac-loader-is) · [Where it stands](#-where-it-stands-december-2026) ·
+[How it works](#%EF%B8%8F-how-it-works-the-whole-machine) · [A call's journey](#-the-journey-of-one-windows-call) ·
+[Try it](#%EF%B8%8F-try-it) · [The GPU part](#-the-gpu-part-for-whoever-writes-the-metal-backend) ·
+[Things we found](#-interesting-things-we-found-along-the-way) · [Handoff](HANDOFF.md)
 
 </div>
 
 ---
 
-mac-loader is a compatibility layer that runs Xbox Series titles on Windows from files you supply.
-This fork does two things with it:
+## 🍎 What Mac-Loader is
 
-1. 🍷 makes it start under **Wine + Apple's D3DMetal** on macOS, with settings cut down for a
-   small Mac, and
-2. 🦀 builds a **native macOS runtime with no Wine at all**, by rebuilding the parts of Windows
-   that programs use, one function at a time, in Rust.
+Mac-Loader runs an Xbox Series game's own x86-64 machine code inside a macOS program, on an
+Apple silicon Mac, with **no Wine and no Windows anywhere**. It started life as a fork of
+**larp** (by way of larp-amd), a compatibility layer that ran those games on Windows PCs. It has
+been rebuilt, layer by layer, into something that needs only a Mac.
+
+The trick that makes it possible at all: an Xbox Series executable is an ordinary Windows x64
+program (a PE32+ file) built for an AMD Zen 2 CPU. Apple's **Rosetta 2** already translates
+x86-64 code to Apple silicon on the fly. So the game's code can run on a Mac *as it is*, as long
+as something answers every call it makes to "the operating system". On an Xbox those calls go
+to the console's flavour of Windows. Here they go to Mac-Loader:
+
+- the **Xbox-only parts** (the console's memory model, its storage, its input, its audio
+  engine, its graphics extensions) are answered by Mac-Loader's high-level emulation, written
+  over many months upstream and kept here;
+- the **ordinary Windows parts** (threads, locks, files, memory, DLLs, the C runtime) are
+  answered by **`mac-loader-native`**, about 26,000 lines of Rust that rebuild **1,397 Windows
+  functions** over macOS's own `mmap`, pthreads, signals and file descriptors;
+- and since this round, **Mac-Loader's own code** reaches Windows the same way, through a small
+  shim, **`mac-loader-win32`**. So the whole program is a macOS program, not just the game's
+  part of it.
+
+> ⚠️ **No picture yet.** The game draws with Direct3D 12. macOS has no Direct3D, and the Metal
+> backend that will take its place is being written separately. Until it lands, Mac-Loader
+> starts, maps the game, binds every import and runs its start-up, but cannot draw a frame.
+> Even then, don't expect playable frame rates: the game was made for a console with 10 GB of
+> memory and a GPU about twice as fast as the Neo's.
+
+**This repository contains no game files, code or assets.** You supply your own. Not affiliated
+with or endorsed by any game developer or publisher.
+
+---
+
+## 📍 Where it stands (December 2026)
 
 | | State |
 |---|---|
-| 🍷 **On Wine** (free Game Porting Toolkit or CrossOver) | Built and packaged as the Mac kit; **not yet run on a Mac** |
-| 🦀 **Without Wine** (`crates/mac-loader-native`) | Windows memory, executables **and DLLs**, threads, timers, the thread pool, completion ports, exceptions, the C runtime and kernel32 (**1,397 Windows functions**) done and tested; **Mac-Loader itself now builds as a real macOS program** over it and loads Windows programs with no Wine; no picture yet (no Metal renderer), so the game does not run ([status](#-status-at-a-glance)) |
-| 🪟 **On Windows** | Behaves like upstream larp-amd |
+| 🖥️ **Mac-Loader as a macOS program** | ✅ **Every crate builds for macOS.** The binary is `mac-loader`, an x86-64 macOS program that Rosetta runs. CI builds it on an Apple silicon Mac, runs it and keeps it as a download (`mac-loader-macos-native`). |
+| 🦀 **The Windows API, rebuilt** (`mac-loader-native`) | ✅ 1,397 functions (561 from kernel32/kernelbase/ntdll, 836 from the C runtime): DLL loading, threads, timers, the thread pool, completion ports, exceptions. Tested on Linux and on an Apple silicon Mac. |
+| 🔌 **Mac-Loader's own Windows calls** (`mac-loader-win32`) | ✅ All 175 symbols its link asks for: 73 thunks into `mac-loader-native`, 94 stand-ins, 8 written for macOS. |
+| 📦 **Loading a Windows program** | ✅ `mac-loader run` maps it, binds every import (to Mac-Loader's Xbox code, to `mac-loader-native`, or to the program's own DLLs) and goes on into a title's start-up. |
+| 🧪 **Tests** | ✅ **419 passing, 0 failing** across the whole workspace in the native build. |
+| 🎨 **Graphics (Metal)** | ⏳ Being written separately. Direct3D 12 and DXGI are placeholders that answer "not implemented". |
+| 🎮 **Input, windows, fonts** | ⏳ Stand-ins: no window, no controller, no system font yet. |
+| 🪟 **Windows** | ❌ No longer a target. Mac-Loader is Mac only; the Windows build is not made or tested any more. |
 
-> ⚠️ **Status: untested on real hardware.** It compiles and the launcher is written, but
-> nobody has run it on a Mac yet. Expect crashes. Playable frame rates are not expected:
-> the game was made for a console with 10 GB of memory and a GPU about twice as fast.
->
-> Where things stand, what was verified and what to try first: **[HANDOFF.md](HANDOFF.md)**.
-
-**This repository contains no game files, code or assets.** You supply your own. Not
-affiliated with or endorsed by any game developer or publisher.
-
----
-
-## 🚀 Quick start (Mac)
-
-1. **No CrossOver needed.** You need **macOS 15.4+**, Rosetta 2 and a Wine with Apple's
-   D3DMetal. The free one: Apple's Game Porting Toolkit, packaged for Homebrew
-   (`brew install --cask gcenx/wine/game-porting-toolkit`; the launcher offers to run it).
-   That build is Wine 7.7 with D3DMetal 3.0; Mac-Loader now runs on Wine that old (experimental,
-   see below). CrossOver 24+ still works (`--crossover`).
-2. In this repository: **Actions → Mac kit → latest run → Artifacts → mac-loader-mac-kit**.
-   (Turn Actions on for the fork first if it is off.)
-3. Unzip it twice, right-click **`Start on Mac.command` → Open**, pick your game folder.
-4. Wait. The first start translates every shader, which can take over an hour on this Mac.
-
-Full guide, log reading and troubleshooting: **[docs/macos.md](docs/macos.md)**.
-
-Running with no Wine at all is being built, but the game does not run that way yet: see
-**[Running without Wine](#-running-without-wine-in-progress)** below.
-
-## 🧰 What this fork changes
-
-<details>
-<summary><b>Every change, and why</b> (click to open)</summary>
-
-| Change | Why |
-|---|---|
-| Detects Wine on macOS (`wine_get_host_version`) | Turns on Mac defaults; logs a `host ... Darwin` line |
-| A Mac GPU that D3DMetal shows as "AMD" is not treated as a Radeon | The AMD Windows driver workarounds don't apply to Metal |
-| Goes on without the D3D12 enhanced-barrier bit if the interfaces exist | Mac-Loader refused such GPUs outright; D3DMetal may leave the bit off |
-| Texture detail gets a **3 levels down** step; Macs default to 2 | 8 GB is shared by macOS, the GPU and the game |
-| GPU budget = 3/5 of what the system offers on unified memory | The "VRAM" is the same RAM the game uses |
-| Kept pipelines off on Mac (`MAC_LOADER_KEEP_DRAWN`) | Saves host RAM; costs a hitch at a pipeline's first draw |
-| Present skipped while the window is minimized | D3DMetal can hang for good when the window is hidden |
-| 30 fps cap by default on Mac (picture and effects untouched) | The console's own rate; steadier on a fanless Mac |
-| **Hot pages**: memory rewritten every frame is not re-armed for write tracking | Each re-arm costs a fault per 4 KiB page under Wine + Rosetta |
-| Even frame pacing on by default on Mac | No 45/21 ms judder when a frame just misses |
-| Short waits sleep inside the process under Wine (frame pacing, GPU value watch, controller polls) | A plain sleep under Wine is a wine server timer: a millisecond or more, with server round trips |
-| The game's long `Sleep(0)` busy-waits rest 0.1 ms a pass after 2 ms (`MAC_LOADER_SPIN_EASE`) | The render thread held one of the two fast cores for every wait on the GPU |
-| Asset streaming workers below the title's priority, cores − 2 | Streaming does not steal the frame threads' CPU |
-| Streaming workers reuse their read and inflate buffers | No allocate, zero and free (map and unmap under Wine) per request while the world streams |
-| Decoded-texture store: 24 GB cap, 64 MB write queue on Mac | 256 GB / 256 MB defaults do not fit a MacBook Neo |
-| Pipeline cache folder keyed by Wine + macOS, not vkd3d-proton's blob header | D3DMetal's blobs have no such header; compiled shaders are reused between runs |
-| Stored shader containers mapped from disk for the run, not copied into RAM | macOS can drop and re-read those pages; the start held that file twice and a copy of every container |
-| **Translated shaders' code kept in a mapped file**, not in RAM (`MAC_LOADER_SHADER_CODE_FILE`) | The code of every shader translated in a run was held in RAM for the whole run; now it is pages of one file of the run's, which macOS drops under pressure instead of swapping. Works on every OS |
-| **Runs on Wine 7.7 / 8.0** (the free Game Porting Toolkit build, Whisky, CrossOver 22/23), no CrossOver needed | Those Wines lack memory placeholders and five functions mac-loader.exe imported, so it would not even load. Now: the functions are looked up at run time; the game's physical memory is mapped with plain reservations when there are no placeholders (`MAC_LOADER_PLACEHOLDERS`); Wine's 32-bit address limits are enforced by Mac-Loader when Wine ignores them; a 26 KB `bcryptprimitives.dll` stand-in in the kit (`compat/`) gives Rust's runtime the `ProcessPrng` those Wines lack. Checked against upstream Wine 7.7's export lists with a linked mac-loader.exe: every import resolves (with the stand-in), but `RoOriginateErrorW`, a stub Mac-Loader no longer calls under Wine. Not yet run on a Mac |
-| Device errors no longer call `RoOriginateErrorW` under Wine | A stub in Wine before 11 (CrossOver 24/25 too): a refused device ended the run with "unimplemented function" instead of the reason |
-| Startup check: CPU features under Rosetta (Mac-Loader) | Without AVX2 the game stops at once; now it says so up front |
-| Startup check: can the GPU read game memory where it lies (`MAC_LOADER_UMA_PROBE`) | On a Mac the GPU's copies of game memory are the same RAM twice; the answer says whether they can go |
-| Memory breakdown in the log once a minute on Mac | Says where the 8 GB went: copies, textures, budget |
-| **Game memory copied inside the process** under Wine, not through Windows calls (`MAC_LOADER_WINE_IN_PLACE`) | Wine 9.0 to 9.10 (CrossOver 24 is 9.0) freezes the whole game for each of thousands of copies a frame on macOS; every Wine sends each write through the wineserver |
-| `mac/Start on Mac.command` + **Mac kit** workflow | One-click start; a Windows build without a Windows PC |
-
-</details>
-
-### ⚙️ Mac switches
-
-<details>
-<summary><b>Environment variables with Mac defaults</b> (click to open)</summary>
-
-| Variable | Default on Mac | Meaning |
-|---|---|---|
-| `MAC_LOADER_MAC_DEFAULTS` | on | `0` behaves like a PC; `1` forces Mac defaults anywhere |
-| `MAC_LOADER_ENHANCED_BARRIERS` | `assume` | `require` refuses a GPU that reports no enhanced barriers |
-| `MAC_LOADER_TEXTURE_DETAIL` | `2` | `0` full … `3` lowest (launcher: `--textures N`) |
-| `MAC_LOADER_KEEP_DRAWN` | off | `1` keeps drawn pipelines in RAM again |
-| `MAC_LOADER_EVEN_PACING` | on | `0` lets a frame start early to catch up after a late one |
-| `MAC_LOADER_SPIN_EASE` | on | `0` lets the game's `Sleep(0)` busy-waits spin as on a PC |
-| `MAC_LOADER_WATCH_HOT` | `100` (ms) | `0` re-arms write tracking on every page at every asking, as on a PC |
-| `MAC_LOADER_UMA_PROBE` | on | `0` skips the startup check of whether the GPU can read game memory in place |
-| `MAC_LOADER_WINE_IN_PLACE` | on | `0` copies game memory through Windows calls again (`1` turns it on under any Wine) |
-| `MAC_LOADER_SHADER_CODE_FILE` | on | `0` keeps translated shaders' code in RAM again |
-| `MAC_LOADER_PLACEHOLDERS` | on where the host has them | `0` maps the game's memory without memory placeholders, as on Wine before 9.0 (to try that path anywhere) |
-
-</details>
-
-Every other `MAC_LOADER_*` switch is in [docs/environment-variables.md](docs/environment-variables.md)
-(written for the Windows builds; some rows describe upstream features).
-
-### 🧠 Why it needs so much memory
-
-The game is a Series S title and plans for 7.6 GB of its own, nearly all of the Mac's 8 GB.
-mac-loader also keeps a second copy of what the GPU reads: textures in the GPU's format, the game's
-buffers, and 4 MB chunks of other game memory (3.3 GB of those in one measured PC run). On a PC
-those copies live in the graphics card; on a Mac they share the same RAM. Wine keeps the game's
-main memory in a temporary file on macOS, so when RAM runs out macOS writes it to disk instead of
-compressing it. The fix that keeps every texture and effect is letting the GPU read game memory
-directly; the `host device: unified memory` log line says whether D3DMetal allows it. Details:
-[docs/macos.md](docs/macos.md#why-it-needs-so-much-memory).
-
----
-
-## 🦀 Running without Wine (in progress)
-
-Wine works by pretending to be Windows for a whole Windows program. The plan here is smaller
-and more direct: make Mac-Loader a real macOS program, and give the game's code only the Windows
-functions it actually calls, rebuilt in Rust on top of macOS. Rosetta still runs the x86-64
-code (Mac-Loader's and the game's) on Apple silicon. That runtime is **`crates/mac-loader-native`**.
-
-**The game does not run this way yet.** Ordinary Windows programs already do, from start to
-exit: programs that use the C runtime, programs that call Windows itself, and programs that
-bring **DLLs of their own**. And **Mac-Loader itself is now a macOS program**: built for
-`x86_64-apple-darwin`, it starts with no Wine, maps a Windows executable and binds its imports
-to mac-loader-native and its own Xbox code. What it cannot do yet is draw: its Direct3D 12 calls
-have nothing under them on macOS ([what is missing](#-what-is-not-done-yet)).
-
-### 📊 Status at a glance
+### 📊 The numbers
 
 | | |
 |---|---|
-| 🧮 **Windows functions rebuilt** | **1,397**: 561 from `kernel32`/`kernelbase`/`ntdll`, 836 from the C runtime |
-| 📝 **Rust written** | about 25,900 lines in `crates/mac-loader-native`, plus the shim that puts Mac-Loader on it (`crates/mac-loader-win32`, the vendored `windows` crates in `third_party/`) |
-| 🧪 **Tests** | **96 on Linux, 97 on the Mac** (the extra one reads back what macOS really did with a thread's priority); all 96 pass on Linux. On the Mac, this round's first run passed 90 of 91 library tests, every new part included; the one failure was the test's own expectation (fixed), and the full run of the latest commit waits for a GitHub Mac runner |
-| ▶️ **Windows programs that run with no Wine** | 3 programs and 3 DLLs: `hello.exe`, `winapi.exe`, `everything.exe` with `plugin.dll`, `extra.dll`, `refuse.dll` |
-| 🍏 **Checked on an Apple silicon Mac** | Yes, on GitHub's Mac runners under Rosetta, every push to `main` |
-| 🖥️ **Mac-Loader as a macOS program** | ✅ Builds for macOS with no Wine; `mac-loader --help`, `mac-loader inspect` and `mac-loader run` (map and bind) work on Linux; the Mac CI job builds it, runs the same and keeps the binary (`mac-loader-macos-native`) |
-| 🎮 **The game** | ❌ Not yet: there is no Metal renderer, so D3D12 has nothing under it |
+| 🧮 Windows functions rebuilt in Rust | **1,397** (561 + 836) |
+| 🔌 Windows symbols under Mac-Loader's own code | **175** (73 forwarded, 94 stand-ins, 8 written here) |
+| 📝 Rust in the project | **about 254,000 lines** in 13 crates. The GPU layer alone is 117,000; the shader translator 48,000; the Xbox emulation 28,000; the native runtime 26,000. |
+| 🧪 Tests | **419** in the native build (Linux), plus the Mac job's run of the runtime, the shim and three Windows programs under Rosetta |
+| ▶️ Windows programs that run with no Wine | 3 programs and 3 DLLs: `hello.exe`, `winapi.exe`, and `everything.exe` with `plugin.dll`, `extra.dll`, `refuse.dll` |
+| 📏 What one call through the shim costs | about a dozen instructions on the fast path: a table load, one check, the argument moves, the call |
 
-### 🧱 The idea in one picture
+### 🛤️ How it got here
+
+| When | Step | What it made possible |
+|---|---|---|
+| Early December | 🍷 **The Wine road** | The Windows build started under Wine + Apple's D3DMetal, tuned for 8 GB, with a one-click Mac kit. Never confirmed on a Mac; now retired. |
+| Layer 1 | 🧱 **The floor** | Windows memory over `mmap`, loading `.exe` files, the thread block at `gs`, Windows exceptions from macOS signals (42 tests) |
+| Layer 2 | 📚 **The C runtime** | The game's `printf`, `malloc`, `qsort`, strings, files, time and maths (836 functions) |
+| Layer 3 | ▶️ **A whole program** | `hello.exe` runs from start to exit with no Wine and no Windows |
+| Layer 4 | 🧵 **kernel32** | Programs that call Windows itself: threads, locks, events, waits, memory, heaps, files, modules (561 functions) |
+| Layer 5 | 🧩 **The rest of the API** | Timers, the thread pool, completion ports, APCs, file mappings, resources, real DLL loading, abandoned mutexes, QoS tuning |
+| **This round** | 🖥️ **Mac-Loader itself on macOS** | Every crate built for macOS; the Win32 shim; portable assembly; one calling convention everywhere; the rename to Mac-Loader; Mac only; a faster shim |
+| Next | 🎨 **Metal** | The picture (being written separately) |
+
+---
+
+## 🗺️ How it works: the whole machine
 
 ```text
-   the game's own x86-64 code (the .exe you supply), and any DLLs it brings
-            │  calls Windows functions: CreateThread, printf, VirtualAlloc, ReadFile ...
-            ▼
-   mac-loader-native: those functions, rebuilt in Rust            ◀── what is being built
-     ├─ kernel32    threads, locks, waits, timers, the thread pool, completion
-     │              ports, files, mappings, heaps, DLLs, resources        561 functions
-     ├─ C runtime   printf, malloc, qsort, strings, math, setjmp, threads 836 functions
-     └─ the floor   Windows memory, loading .exe and .dll files, TEB at gs,
-                    Windows exceptions from macOS signals
-            │  becomes
-            ▼
-   macOS: mmap, pthreads + QoS classes, signals, file descriptors
-   (Rosetta runs all of it on Apple silicon)
+ ┌──────────────────────────────────────────────────────────────────────────────┐
+ │  the game's own x86-64 code (the .exe you supply) and the DLLs it brings     │
+ └───────┬───────────────────────────────┬──────────────────────────┬───────────┘
+         │ Xbox calls                    │ Windows calls            │ D3D12 calls
+         │ (memory, storage, input,      │ (CreateThread, ReadFile, │ (draws, copies,
+         │  audio, GPU extensions)       │  VirtualAlloc, printf…)  │  shaders)
+         ▼                               │                          ▼
+ ┌───────────────────────────────┐       │          ┌───────────────────────────────┐
+ │ mac-loader-hle                │       │          │ mac-loader-gpu                │
+ │  the console's system,        │       │          │  the console GPU's work,      │
+ │  emulated at high level       │       │          │  rebuilt for a PC GPU         │
+ │ mac-loader-loader             │       │          │ mac-loader-shader             │
+ │  maps the title, binds its    │       │          │  translates the console's     │
+ │  imports, hooks its code      │       │          │  shaders (RDNA 2 → DXIL)      │
+ └───────────────┬───────────────┘       │          └───────────────┬───────────────┘
+                 │ Windows calls of      │                          │ D3D12 / DXGI
+                 │ Mac-Loader's own      │                          ▼
+                 ▼                       │          ┌───────────────────────────────┐
+ ┌───────────────────────────────┐       │          │  🎨 THE METAL BACKEND          │
+ │ mac-loader-win32  (the shim)  │       │          │  being written separately;    │
+ │  C convention → Windows' one; │       │          │  until then placeholders say  │
+ │  stand-ins for the rest       │       │          │  "not implemented"            │
+ └───────────────┬───────────────┘       │          └───────────────────────────────┘
+                 ▼                       ▼
+ ┌──────────────────────────────────────────────────────────────────────────────┐
+ │ mac-loader-native: Windows, rebuilt in Rust                                  │
+ │   kernel32   threads, locks, waits, timers, thread pool, completion ports,   │
+ │              files, mappings, heaps, DLLs, resources          561 functions  │
+ │   C runtime  printf, malloc, qsort, strings, maths, setjmp    836 functions  │
+ │   the floor  Windows memory over mmap, PE loading, TEB at gs, exceptions     │
+ └──────────────────────────────────────┬───────────────────────────────────────┘
+                                        ▼
+ ┌──────────────────────────────────────────────────────────────────────────────┐
+ │ macOS: mmap, pthreads with QoS classes, signals, file descriptors, Mach      │
+ │ Rosetta 2 translates all of the x86-64 code above to Apple silicon           │
+ └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
-Every function is written with Windows' calling convention (`extern "win64"`), so the game's
-code calls it exactly as it would call the real one on Windows.
+Two things in that picture are easy to miss:
 
-### 📈 How far it has come
+1. **The game and Mac-Loader share one Windows.** When the game calls `VirtualAlloc`, it reaches
+   `mac-loader-native` directly. When Mac-Loader's own Xbox code calls `VirtualAlloc` (to build
+   the console's memory map, say), it goes through the shim and lands in the *same* function.
+   One memory map, one handle table, one set of threads. Nothing is translated twice.
+2. **Rosetta translates everything.** Mac-Loader is an x86-64 program, not an Apple silicon
+   one, because it runs the game's x86-64 code in its own process and hooks into it with x86-64
+   assembly. Rosetta translates Mac-Loader and the game alike: ahead of time where it can, on
+   the fly where it must.
 
-| Step | What it made possible | Tests |
+### 🧱 The crates
+
+| Crate | Lines | What it is |
+|---|---:|---|
+| `apps/mac-loader` | 12,600 | The program: the command line, `run`, the hooks into the title's code, mods, logs |
+| `mac-loader-gpu` | 117,400 | The console GPU's work, rebuilt on Direct3D 12 (the part the Metal backend replaces) |
+| `mac-loader-shader` | 47,900 | Translates the console's RDNA 2 shaders |
+| `mac-loader-hle` | 28,200 | The console's system, emulated: memory, storage, input, audio, the title's lifecycle |
+| `mac-loader-native` | 25,900 | **Windows, rebuilt over macOS**: memory, PE loading, threads, exceptions, kernel32, the C runtime |
+| `mac-loader-game` | 7,400 | Game-specific additions: button prompts, controller layouts |
+| `mac-loader-formats` | 5,900 | The console's file formats |
+| `mac-loader-loader` | 5,600 | Maps the title, binds its imports, finds and patches its functions |
+| `mac-loader-core` | 1,300 | Shared plumbing: settings, logging, languages, portable assembly helpers |
+| `mac-loader-win32` | 740 | **The shim**: every Windows symbol Mac-Loader's own code imports |
+| `mac-loader-pe` | 600 | Reads PE files |
+| `mac-loader-tracy` | 500 | Optional profiler hooks |
+| `mac-loader-pipeline` | 100 | Pipeline bookkeeping |
+| `third_party/` | — | Microsoft's `windows-rs` crates, patched so their types exist on macOS ([why](third_party/README.md)) |
+
+---
+
+## 🔁 The journey of one Windows call
+
+Here is what happens, instruction by instruction, when Mac-Loader's own Rust code calls
+`GetCurrentThreadId()` on a Mac. It is the whole idea of the shim in miniature.
+
+**1. The Rust side.** Mac-Loader's crates call Windows through Microsoft's `windows-sys` and
+`windows` crates. On Windows those link against `kernel32.dll`. Off Windows, their `link!`
+macro turns every function into a plain C symbol, `extern "C" { fn GetCurrentThreadId() -> u32; }`.
+So the call compiles to `call _GetCurrentThreadId` with **the C calling convention** (System V),
+which puts arguments in `rdi, rsi, rdx, rcx, r8, r9`.
+
+**2. The thunk.** `mac-loader-win32` defines `_GetCurrentThreadId` in assembly, two
+instructions long:
+
+```asm
+_GetCurrentThreadId:
+    mov  eax, 15              ; its index in the shim's table
+    jmp  forward
+```
+
+**3. The fast path.** `forward` loads the real function's address from a table that
+`mac_loader_win32::init()` filled at start-up and checks that the thread has a Windows thread
+block (TEB). Then it moves the arguments to where **Windows' calling convention** wants them and
+makes the call:
+
+```asm
+forward:
+    lea  r11, [rip + TARGETS]
+    mov  r11, [r11 + rax*8]       ; mac-loader-native's GetCurrentThreadId
+    test r11, r11
+    jz   slow                     ; not looked up yet
+    cmp  qword ptr gs:[0x30], 0   ; does this thread have a TEB?
+    je   slow
+    push rbp
+    mov  rbp, rsp
+    sub  rsp, 0x60                ; 32 bytes of shadow space + 8 stack arguments
+    mov  [rsp+0x20], r8           ; argument 5 → stack
+    mov  [rsp+0x28], r9           ; argument 6 → stack
+    ...                           ; arguments 7 to 12 copied up from the caller's stack
+    mov  r9, rcx                  ; argument 4
+    mov  r8, rdx                  ; argument 3
+    mov  rdx, rsi                 ; argument 2
+    mov  rcx, rdi                 ; argument 1
+    call r11
+    leave
+    ret
+```
+
+| Argument | C convention (macOS) | Windows x64 convention |
 |---|---|---|
-| 1. The floor | Windows memory rules over `mmap`, loading `.exe` files, threads with Windows' thread block at `gs`, Windows exceptions (`__try`/`__except`) from macOS signals | 42 |
-| 2. The C runtime | The game's `printf`, `malloc`, `qsort`, strings, files, time and maths | +24 |
-| 3. A whole program | `hello.exe` runs from start to exit, with no Wine and no Windows | +3 |
-| 4. kernel32 | Programs that call Windows itself: threads, locks, events, waits, TLS, memory, heaps, files, clocks, modules | +18 |
-| 5. **The rest of the Windows API (new)** | Waitable timers, timer queues, the thread pool, completion ports, overlapped and APC file I/O, file mappings, resources, **real DLL loading**, `_beginthreadex`, abandoned mutexes, and Mac tuning | +9 |
-| **Total** | **1,397 Windows functions, about 25,900 lines of Rust** | **96** (97 on a Mac) |
+| 1st | `rdi` | `rcx` |
+| 2nd | `rsi` | `rdx` |
+| 3rd | `rdx` | `r8` |
+| 4th | `rcx` | `r9` |
+| 5th, 6th | `r8`, `r9` | the stack, above 32 bytes of "shadow space" |
+| 7th and up | the stack | the stack |
+| Kept by the callee | `rbx rbp r12–r15` | the same, **plus `rsi rdi xmm6–xmm15`** |
 
-### ✅ What works now
+That last row is why nothing needs saving around the call: Windows' convention keeps *more*
+registers than the C one does, so the C caller finds everything it expects.
+
+**4. The real function.** `mac-loader-native`'s `GetCurrentThreadId` is written
+`extern "win64"`, the same convention the game uses, so the game and the shim reach the very
+same code. It returns a Windows-style thread id (a multiple of 4; the field notes explain why)
+in `eax`, where both conventions put the result.
+
+**5. The slow path** runs at most once per function and once per thread. It saves the
+arguments, gives a thread it has never seen a TEB of its own (Windows gives every thread one),
+looks the function up if needed, and joins the fast path.
+
+The other 94 symbols are **stand-ins**: `mov edi, index; jmp missing`. `missing` logs the first
+call (`mac-loader-win32: CreateWindowExW is not there in the native macOS build (returns 0x0)`),
+sets `ERROR_CALL_NOT_IMPLEMENTED`, and returns exactly what the real function returns when it
+fails. So Mac-Loader's code takes the path it already has for "that did not work".
+
+<details>
+<summary><b>All 73 functions forwarded to mac-loader-native</b> (click to open)</summary>
+
+`AddVectoredExceptionHandler`, `CancelIoEx`, `CloseHandle`, `CreateEventW`, `CreateFileMappingW`, `CreateFileW`, `DebugBreak`, `DisableThreadLibraryCalls`, `DuplicateHandle`, `FlushInstructionCache`, `FreeLibrary`, `GetCurrentProcess`, `GetCurrentProcessId`, `GetCurrentProcessorNumber`, `GetCurrentThread`, `GetCurrentThreadId`, `GetCurrentThreadStackLimits`, `GetDiskFreeSpaceExW`, `GetLastError`, `GetLogicalDrives`, `GetModuleFileNameA`, `GetModuleFileNameW`, `GetModuleHandleA`, `GetModuleHandleExW`, `GetModuleHandleW`, `GetOverlappedResult`, `GetOverlappedResultEx`, `GetPhysicallyInstalledSystemMemory`, `GetProcAddress`, `GetProcessHeap`, `GetProcessTimes`, `GetSystemInfo`, `GetSystemTimePreciseAsFileTime`, `GetThreadDescription`, `GetWriteWatch`, `GlobalMemoryStatusEx`, `HeapAlloc`, `HeapFree`, `IsDebuggerPresent`, `K32GetProcessMemoryInfo`, `LoadLibraryExA`, `LoadLibraryExW`, `LoadLibraryW`, `LocalFree`, `MapViewOfFileEx`, `MultiByteToWideChar`, `QueryPerformanceCounter`, `ReadFile`, `ResetWriteWatch`, `ResumeThread`, `RtlCaptureStackBackTrace`, `RtlLookupFunctionEntry`, `RtlVirtualUnwind`, `SetEvent`, `SetLastError`, `SetProcessWorkingSetSize`, `SetThreadPriority`, `SetUnhandledExceptionFilter`, `Sleep`, `SuspendThread`, `TerminateProcess`, `TerminateThread`, `UnmapViewOfFile`, `VirtualAlloc`, `VirtualAlloc2`, `VirtualFree`, `VirtualLock`, `VirtualProtect`, `VirtualQuery`, `VirtualQueryEx`, `VirtualUnlock`, `WaitForSingleObject`, `WriteFile`
+
+</details>
+
+<details>
+<summary><b>All 94 stand-ins, by what they answer</b> (click to open)</summary>
+
+| Answer | Functions |
+|---|---|
+| `E_NOTIMPL` (Direct3D 12 and DXGI: placeholders for the Metal backend) | `CreateDXGIFactory1`, `CreateDXGIFactory2`, `D3D12CreateDevice`, `D3D12GetDebugInterface`, `D3D12SerializeRootSignature`, `D3D12SerializeVersionedRootSignature`, `D3DCompile`, `DwmSetWindowAttribute`, `GetDpiForMonitor` |
+| `INVALID_HANDLE_VALUE` | `CreateToolhelp32Snapshot`, `DialogBoxIndirectParamW`, `PowerCreateRequest`, `SetupDiGetClassDevsW` |
+| `ERROR_DEVICE_NOT_CONNECTED` (no controller) | `XInputGetState`, `XInputSetState` |
+| `GDI_ERROR` (no system font) | `GetGlyphIndicesW`, `GetGlyphOutlineW` |
+| `STATUS_NOT_IMPLEMENTED` | `NtQueryInformationThread` |
+| `HIDP_STATUS_INVALID_PREPARSED_DATA` | `HidP_GetCaps` |
+| `ERROR_FILE_NOT_FOUND` (no registry) | `RegGetValueW` |
+| `TRUE` (nothing to enumerate) | `EnumWindows` |
+| `0`, `FALSE` or null (windows, messages, the cursor, GDI, HID, power, thread snapshots) | `AdjustWindowRect`, `CallWindowProcW`, `ClientToScreen`, `ClipCursor`, `CreateCompatibleDC`, `CreateFontW`, `CreateWindowExA`, `CreateWindowExW`, `DefWindowProcW`, `DeleteDC`, `DeleteObject`, `DispatchMessageW`, `EndDialog`, `GetAsyncKeyState`, `GetClientRect`, `GetDlgItem`, `GetForegroundWindow`, `GetKeyboardLayout`, `GetMessageW`, `GetMonitorInfoW`, `GetParent`, `GetProcessWorkingSetSize`, `GetPropW`, `GetRawInputData`, `GetSystemFirmwareTable`, `GetThreadContext`, `GetWindowLongPtrW`, `GetWindowPlacement`, `GetWindowTextLengthW`, `GetWindowTextW`, `GetWindowThreadProcessId`, `HidD_FreePreparsedData`, `HidD_GetAttributes`, `HidD_GetFeature`, `HidD_GetHidGuid`, `HidD_GetPreparsedData`, `HidD_GetSerialNumberString`, `InternalGetWindowText`, `IsIconic`, `IsWindowVisible`, `K32GetPerformanceInfo`, `K32QueryWorkingSetEx`, `LoadCursorW`, `MapVirtualKeyExW`, `MapVirtualKeyW`, `MonitorFromWindow`, `OpenThread`, `PeekMessageW`, `PostMessageW`, `PowerClearRequest`, `PowerSetRequest`, `RegisterClassExW`, `RegisterRawInputDevices`, `RemovePropW`, `SelectObject`, `SendMessageW`, `SetCursor`, `SetFocus`, `SetPropW`, `SetThreadDpiAwarenessContext`, `SetWindowLongPtrW`, `SetWindowPlacement`, `SetWindowPos`, `SetWindowTextW`, `SetupDiDestroyDeviceInfoList`, `SetupDiEnumDeviceInterfaces`, `SetupDiGetDeviceInterfaceDetailW`, `ShowCursor`, `SystemParametersInfoW`, `Thread32First`, `Thread32Next`, `TranslateMessage`, `timeBeginPeriod` |
+
+</details>
+
+<details>
+<summary><b>The 8 written for macOS</b> (click to open)</summary>
+
+| Function | How |
+|---|---|
+| `ReadProcessMemory` (our own process) | `mach_vm_read_overwrite`: the kernel does the copy and *fails* on a page that is not there, instead of crashing. Mac-Loader uses it to read game memory that may have been unmapped under it. |
+| `NtWriteVirtualMemory` (our own process) | `mach_vm_write`: refuses a page that is not writable, without changing its protection. That is exactly the Windows contract Mac-Loader's GPU code relies on. |
+| `mac_loader_handle_into_fd`, `mac_loader_fd_to_handle` | Turn a Windows file handle from `mac-loader-native` into a macOS file descriptor and back, so `std::fs::File` and Windows handles mix (`mac_loader_core::os`). |
+| `mac_loader_d3d12ma_create`, `_texture`, `_bytes`, `_blocks` | The GPU memory allocator's entry points (a C++ library on Windows). Placeholders that say "no allocator", so the GPU layer keeps to plain resources. |
+
+On Linux, which is used only for development and CI, the same copies use `process_vm_readv`
+and `process_vm_writev`.
+
+</details>
+
+---
+
+### ✅ What the native runtime does today
 
 Everything below is written, has tests, and runs on Linux and on an Apple silicon Mac.
 
@@ -289,24 +381,11 @@ Everything below is written, has tests, and runs on Linux and on an Apple silico
 
 </details>
 
-### ⏳ What is not done yet
-
-Honest list, roughly in the order it matters for the game:
-
-| Not yet | What it means |
-|---|---|
-| 🎨 **A Metal renderer** | The game draws through Direct3D 12. Replacing that with Apple's Metal is the largest single piece of work, and has not started. |
-| 🖼️ **Windows, input, D3D12 under Mac-Loader** | Mac-Loader's own calls to `user32`, `gdi32`, D3D12/DXGI, HID and XInput reach stand-ins that fail the way the real function fails (`crates/mac-loader-win32`): no window, no controller, no device. The D3D12 ones are placeholders for the Metal backend. |
-| 🧩 **Other system DLLs** | `user32`, `gdi32`, `advapi32`, `ole32`/COM, `dxgi`, `d3d12`, `xaudio2`, `ws2_32`, `bcrypt` and the rest are not there. A program that imports any of them is refused before it starts, with the list of what is missing. |
-| ➕ **C++ runtime pieces** | C++ exceptions (`_CxxThrowException`, `__CxxFrameHandler4`) and `msvcp140`, the C++ standard library. |
-| ⚡ **Truly asynchronous I/O** | Every read and write finishes before the call returns (then reports like Windows: event, port packet or APC). Correct, but a slow disk read blocks the calling thread. |
-| 🔒 **Smaller gaps** | No `CreateProcess`; thread affinity is recorded but not applied (macOS has none); `SEC_IMAGE` mappings are refused. |
-| 🧑‍💻 **A run on a real MacBook Neo** | Every Mac result so far comes from GitHub's Apple silicon runners. Nobody has run mac-loader-native on the target laptop yet. |
 
 ### 🍏 Tuned for the MacBook Neo
 
-The MacBook Neo has 8 GB of memory shared by the CPU and GPU, two performance cores and four
-efficiency cores. What mac-loader-native does about that:
+The MacBook Neo has 8 GB of memory shared by the CPU and GPU, two performance cores, four
+efficiency cores, and no fan. What Mac-Loader does about that:
 
 | Tuning | Why |
 |---|---|
@@ -317,6 +396,10 @@ efficiency cores. What mac-loader-native does about that:
 | **The Mac's own `memcpy`** | `memcpy`, `memmove`, `memset` and `memcmp` are the system's optimised ones, not Rust loops. |
 | **Built as one unit** | mac-loader-native is compiled as a single code-generation unit with link-time optimisation in release builds, so the compiler can inline across every Windows call. |
 | **The game is told it has the Neo's machine** | `KUSER_SHARED_DATA` and the system calls report 8 GB of memory and the Mac's real number of cores. |
+| **The shim's fast path (new)** | Every function `mac-loader-native` provides is looked up once at start-up. After that, a call from Mac-Loader's code is a table load, one check of `gs:[0x30]` and the argument moves. No locks, no allocation, and no Rust thread-local lookup (on macOS that is a call into the dynamic linker). |
+| **Built for the CPU Rosetta presents (new)** | Rust's default for `x86_64-apple-darwin` is a 2007-era CPU. `.cargo/config.toml` raises it to x86-64-v2 with AVX, AVX2, FMA, F16C, BMI1 and BMI2, all of which Rosetta translates on macOS 15 and later. The game's own code already needs AVX2, so this asks nothing more of the Mac. |
+| **The game and Mac-Loader share one runtime (new)** | No second copy of the Windows layer, and nothing translated between two handle tables or two memory maps: Mac-Loader's own `VirtualAlloc` and the game's are the same function. |
+| **Thin LTO across every crate** | Each call from the title enters `mac-loader-hle` and often crosses into `mac-loader-gpu`; link-time optimisation (`lto = "thin"` in the release profile) inlines across that line. |
 
 ### 🗂️ Every part
 
@@ -325,19 +408,109 @@ efficiency cores. What mac-loader-native does about that:
 | Windows memory: `VirtualAlloc`/`Protect`/`Query`, placeholders, write watching, guard pages | ✅ Done, tested |
 | Shared-memory sections and views, and `CreateFileMapping`/`MapViewOfFile` over them | ✅ Done, tested |
 | Loading Windows executables: relocations, imports, TLS, exception tables | ✅ Done, tested |
-| **Loading DLLs: search, imports, `DllMain`, thread notifications, `FreeLibrary`, data files** | ✅ Done, tested (new) |
+| Loading DLLs: search, imports, `DllMain`, thread notifications, `FreeLibrary`, data files | ✅ Done, tested |
 | Threads: TEB/PEB at `gs`, per-thread TLS, TLS callbacks, `_beginthreadex` | ✅ Done, tested |
 | Windows exceptions from macOS signals: vectored handlers, `__try`/`__except`/`__finally`, unwinding | ✅ Done, tested |
-| Starting a program like Windows starts a process, `KUSER_SHARED_DATA` | ✅ Done, tested |
-| The C runtime (`ucrtbase`, `api-ms-win-crt-*`, the C parts of `vcruntime140`): 836 functions | ✅ Done, tested (C++ exceptions and `msvcp140` not yet) |
+| Starting a program the way Windows starts a process, `KUSER_SHARED_DATA` | ✅ Done, tested |
+| The C runtime: 836 functions | ✅ Done, tested (C++ exceptions and `msvcp140` not yet) |
 | kernel32 / kernelbase / ntdll: 561 functions | ✅ Done, tested |
-| **Waits with APCs, waitable timers, timer queues, the thread pool** | ✅ Done, tested (new) |
-| **I/O completion ports, overlapped and APC file I/O** | ✅ Done, tested (new; I/O itself is synchronous) |
-| **Resources** | ✅ Done, tested (new) |
-| **Thread priorities as macOS QoS classes** | ✅ Done, tested on a Mac (new) |
-| Running whole Windows programs natively (`run` example) | ✅ Three programs and three DLLs, on Linux and on an Apple silicon Mac |
-| **Mac-Loader itself as a macOS program: every crate built for macOS, its Windows calls on mac-loader-native (`crates/mac-loader-win32`)** | ✅ Done (new): links and runs on Linux, built and run by the Mac CI job; windows, input and D3D12 are stand-ins |
-| A Metal renderer in place of D3D12 | ❌ Not started (the largest part) |
+| Waits with APCs, waitable timers, timer queues, the thread pool | ✅ Done, tested |
+| I/O completion ports, overlapped and APC file I/O | ✅ Done, tested (the I/O itself is synchronous) |
+| Resources, abandoned mutexes | ✅ Done, tested |
+| Thread priorities as macOS QoS classes | ✅ Done, tested on a Mac |
+| **Every crate of Mac-Loader built for macOS** | ✅ **Done (new)** |
+| **Mac-Loader's own Windows calls on `mac-loader-native` (`mac-loader-win32`)** | ✅ **Done (new)**: thunks, stand-ins, fault-safe copies, handles ↔ descriptors |
+| **Portable assembly** (hooks, thunks and safe copies that worked only on Windows) | ✅ **Done (new)**: Mach-O symbol names, no Windows unwind directives off Windows |
+| **One calling convention everywhere** (`extern "win64"` for every function the title or `mac-loader-native` calls back) | ✅ **Done (new)** |
+| **The project renamed to Mac-Loader**, Mac only | ✅ **Done (new)** |
+| Windows, input and system fonts on macOS | ⏳ Stand-ins today |
+| The Metal renderer in place of Direct3D 12 | ⏳ Being written separately |
+
+### ⏳ What is not done yet
+
+| Not yet | What it means |
+|---|---|
+| 🎨 **The Metal backend** | `D3D12CreateDevice` answers `E_NOTIMPL`: no device, no frame. This is the largest single piece, and it is being written separately ([notes for it](#-the-gpu-part-for-whoever-writes-the-metal-backend)). |
+| 🪟 **A window** | `CreateWindowExW` and the rest of `user32` are stand-ins. A Mac window (AppKit, `CAMetalLayer`) comes with the Metal backend. |
+| 🎮 **Controllers and keyboard** | XInput says "not connected"; raw input and HID are stand-ins. macOS's Game Controller framework is the natural replacement. |
+| 🔤 **System fonts** | The button-prompt redraw outlines glyphs from a Windows font through GDI; on a Mac that needs Core Text. Its two tests run on Windows only until then. |
+| ➕ **C++ runtime pieces** | C++ exceptions (`_CxxThrowException`, `__CxxFrameHandler4`) and `msvcp140`, for titles or DLLs that use them. |
+| ⚡ **Truly asynchronous I/O** | Every read and write finishes before the call returns, then reports the way Windows does. Correct, but a slow disk read blocks the calling thread. |
+| 🧱 **Low memory on macOS** | A macOS x86-64 program gets the whole bottom 4 GiB as a no-access zone (`__PAGEZERO`), where the title's 32-bit allocations and Windows' shared clock page belong. The fix is a link flag (`-pagezero_size 0x1000`), not set yet. |
+| 🧑‍💻 **A run on a real MacBook Neo** | Every Mac result so far comes from GitHub's Apple silicon runners. |
+
+---
+
+## ▶️ Try it
+
+### Mac-Loader itself, on a Mac
+
+Download **`mac-loader-macos-native`** from the latest
+[Native port run](https://github.com/A6thGraderFr/MacbookNeoGta6/actions/workflows/native.yml),
+or build it yourself. You need Rust from [rustup.rs](https://rustup.rs); `rust-toolchain.toml`
+picks the version and adds the macOS x86-64 target. You also need Rosetta:
+
+```bash
+softwareupdate --install-rosetta --agree-to-license
+```
+
+```bash
+cargo mac
+```
+
+`cargo mac` is an alias (in `.cargo/config.toml`) for
+`cargo build --release -p mac-loader --target x86_64-apple-darwin`. The program lands in
+`target/x86_64-apple-darwin/release/mac-loader`. Then:
+
+```bash
+mkdir -p no-shaders
+```
+
+```bash
+MAC_LOADER_SHADER_REPLACE=no-shaders target/x86_64-apple-darwin/release/mac-loader run crates/mac-loader-native/tests/fixtures/hello.exe
+```
+
+What it prints, and what each line means:
+
+```text
+build          unknown (e5654dc5…)                       ← the program's build id (a test program is no known game build)
+mapped at      0x140000000 (preferred 0x140000000)      ← the PE image is in memory, where it asked to be
+title          00000000, storage ~/.cache/mac-loader/data/00000000/storage (0 MB)
+console        Xbox Series X                             ← the console model the title will be told it runs on
+bound          hello.exe: 3 hle, 20 host, 0 title, 0 missing
+not executing (pass --execute to start the title)
+```
+
+`bound … 3 hle, 20 host, 0 missing` is the line to look for. Three imports went to Mac-Loader's
+own Xbox code, twenty to `mac-loader-native`, and nothing was left unanswered. With `--execute`
+it goes on into a title's start-up:
+- settings;
+- the controller search (the stand-ins say "none");
+- the console's memory map (a 512 MiB low-memory cushion for 32-bit pointers);
+- thread placement over the Neo's cores;
+- the search for the game's own functions to hook.
+
+A test program stops at that last step, because it is not the game.
+
+`MAC_LOADER_SHADER_REPLACE` points at an empty folder because the replacement shaders are
+Direct3D bytecode that only the GPU layer uses; the macOS build skips compiling them.
+
+Other commands that work natively today:
+
+```bash
+target/x86_64-apple-darwin/release/mac-loader inspect crates/mac-loader-native/tests/fixtures/everything.exe --imports
+```
+
+```bash
+target/x86_64-apple-darwin/release/mac-loader census /path/to/your/game
+```
+
+| Command | What it does |
+|---|---|
+| `inspect` | Summarises one PE file: headers, sections, imports, TLS, build id |
+| `census` | Walks a whole game folder and tells you which imports Mac-Loader covers |
+| `translate` | Runs every shader it finds through the translator |
+| `zip-logs` | Bundles your logs for a bug report, with your account name taken out (`/Users/<you>` becomes `/Users/<user>`) |
 
 ### ▶️ Try it: Windows programs, running with no Wine
 
@@ -433,50 +606,96 @@ atexit: goodbye from the Windows side
 
 </details>
 
-### ▶️ Try it: Mac-Loader itself, with no Wine
 
-Download **`mac-loader-macos-native`** from the latest
-[Native port run](https://github.com/A6thGraderFr/MacbookNeoGta6/actions/workflows/native.yml)
-(an x86-64 macOS binary; Rosetta runs it), or build it on a Mac:
+### 🔧 Developing on Linux
+
+Every crate also builds on x86-64 Linux, where the same native code runs (the CI machines and
+the development container are Linux). The `mac_loader_native` setting turns the macOS build on
+there:
 
 ```bash
-cargo build --release -p mac-loader --target x86_64-apple-darwin
+RUSTFLAGS="--cfg mac_loader_native" cargo test --workspace
 ```
 
 ```bash
-mkdir -p no-shaders
+RUSTFLAGS="--cfg mac_loader_native" cargo build -p mac-loader
 ```
 
-```bash
-MAC_LOADER_SHADER_REPLACE=no-shaders target/x86_64-apple-darwin/release/mac-loader run crates/mac-loader-native/tests/fixtures/hello.exe
-```
+### 🧪 Tests and CI
 
-It maps the program and binds every import (`bound hello.exe: 3 hle, 20 host, 0 title, 0
-missing`). `--execute` goes on into Mac-Loader's start-up for a title, and for a test program stops
-where Mac-Loader looks for the game's own code. On Linux the same build is
-`RUSTFLAGS="--cfg mac_loader_native" cargo build -p mac-loader`.
+The **Native port** workflow (`.github/workflows/native.yml`) runs on every push to `main` that
+touches code:
 
-### 🧪 Tests
+- **Linux:**
+  - the runtime's tests, debug and release;
+  - the three Windows programs;
+  - the shim's tests;
+  - **all 419 tests of the workspace** in the native build;
+  - then `mac-loader --help`, `inspect` and `run` on `hello.exe`.
+- **An Apple silicon Mac, under Rosetta:**
+  - the runtime's tests (one thread, then many);
+  - the three Windows programs;
+  - the shim's tests;
+  - the release build of `mac-loader` for macOS and the same three commands;
+  - the binary kept as **`mac-loader-macos-native`**.
 
-The **Native port** workflow (`.github/workflows/native.yml`) runs on every push to `main`. It
-runs the whole suite on Linux (debug and release) and on an Apple silicon Mac as an x86-64
-program under Rosetta, then runs `hello.exe`, `winapi.exe` and `everything.exe` on both, then
-builds Mac-Loader itself as a native program on both, tests the shim (`mac-loader-win32`) and runs Mac-Loader on
-`hello.exe`; the Mac job keeps the binary as `mac-loader-macos-native`. The
-Mac job has one extra test: it sets a thread's Windows priority and asks macOS which QoS class
-the thread really got. On its first run it caught a mistake in the test itself, and showed that
-macOS gives each priority exactly the class mac-loader-native asks for. To run them on your own Mac (Rosetta installed:
-`softwareupdate --install-rosetta --agree-to-license`):
+  One test there asks macOS which QoS class a thread really got for each Windows priority.
 
-```bash
-rustup target add x86_64-apple-darwin
-```
+GitHub's Apple silicon runners are scarce. A job no runner picks up is cancelled with no steps
+run. That shows as a red ✗ which says nothing about the code; running the failed jobs again
+usually finds a Mac.
 
-```bash
-cargo test -p mac-loader-native --target x86_64-apple-darwin
-```
+How the runtime works inside, what is left and its known caveats:
+**[docs/native-macos.md](docs/native-macos.md)**. Everything that was checked, how, and what to
+do next: **[HANDOFF.md](HANDOFF.md)**.
 
-How it works, what is left and the known caveats: **[docs/native-macos.md](docs/native-macos.md)**.
+---
+
+## 🎨 The GPU part: for whoever writes the Metal backend
+
+Everything the renderer touches is in `crates/mac-loader-gpu` (117,000 lines), and the shader
+translator is in `crates/mac-loader-shader`. Today they speak Direct3D 12 through the `windows`
+crate. Its types now exist on macOS too (`third_party/windows`), so all of it compiles there.
+Where the native build meets the GPU:
+
+| Where | What happens on macOS today |
+|---|---|
+| `mac-loader-gpu/src/host.rs`, `D3D12CreateDevice` | The stand-in answers `E_NOTIMPL`: no device. This is the front door. |
+| `CreateDXGIFactory1/2` (`host.rs`, `mac-loader-shader/src/emit/host.rs`) | `E_NOTIMPL`: no adapters, no swap chain. |
+| `D3D12SerializeRootSignature`, `D3D12SerializeVersionedRootSignature`, `D3DCompile` | `E_NOTIMPL`. |
+| `mac_loader_d3d12ma_*` (`texheap.rs`) | No GPU memory allocator: the layer falls back to committed resources. |
+| `target/shader-replace/` (`apps/mac-loader/build.rs`) | Hand-written replacement shaders, compiled to DXIL by `dxc` on Windows; skipped with a warning on macOS. |
+| `mac-loader-gpu/src/safecopy.rs` | The fault-safe copy routines are portable assembly now and run on macOS. |
+| `mac-loader-gpu/src/mapped.rs` | Memory-mapped files are `mmap`/`msync` on macOS. |
+
+To give a stand-in a real body, delete its name from `stand_ins!` in
+`crates/mac-loader-win32/src/lib.rs` and define the symbol with `#[unsafe(no_mangle)] extern "C"`
+(the convention Mac-Loader's code calls with). To route one to `mac-loader-native` instead, add
+it to `forwarded!` and write it there as `extern "win64"`. If you add a Windows call to
+Mac-Loader's code, the macOS link tells you: `undefined symbol: <name>`.
+
+---
+
+## 🏷️ The rename: larp → Mac-Loader
+
+This round renamed everything. If you have notes, scripts or settings from before, here is the
+map:
+
+| Before | Now |
+|---|---|
+| the `larp` program, `larp.exe` | `mac-loader` (a macOS program) |
+| `crates/larp-core`, `larp-native`, … `apps/larp` | `crates/mac-loader-core`, `mac-loader-native`, … `apps/mac-loader` |
+| `larp_core::…` in Rust | `mac_loader_core::…` |
+| `LARP_GAME_DIR`, `LARP_LOG`, every `LARP_*` switch | `MAC_LOADER_GAME_DIR`, `MAC_LOADER_LOG`, every `MAC_LOADER_*` |
+| `~/.cache/larp/…` | `~/.cache/mac-loader/…` |
+| `--cfg larp_native` | `--cfg mac_loader_native` |
+| `.larp-root` | `.mac-loader-root` |
+| the Mac kit, `larp-mac-kit` (the Windows build, for Wine) | retired: Mac-Loader is Mac only |
+
+The test programs in `crates/mac-loader-native/tests/fixtures` keep a few old names inside them
+(`Local\larp-everything`, `LARP_WINAPI`). Those strings are compiled into the checked-in `.exe`
+files, and the sources have to match them. Upstream projects keep their own names in the
+credits.
 
 ---
 
@@ -553,44 +772,170 @@ Rebuilding Windows one function at a time means meeting all its odd corners. A f
   and each went back to sleep if the signal was not for it. Now each object knows exactly who
   is waiting on it, which matters on a laptop with only two fast cores.
 
-More of these, with the details and where they live in the code, are in
+### 🆕 Found this round, putting Mac-Loader itself on macOS
+
+- 🔀 **"system" means two different things.** In Rust, `extern "system"` is Windows' convention
+  on Windows and the C convention everywhere else. Mac-Loader's callbacks were all written
+  `extern "system"`. That was right on Windows and silently wrong on a Mac, where
+  `mac-loader-native` calls them the Windows way. Every function the title or the runtime calls
+  back is now `extern "win64"`: identical on Windows, correct on macOS. Callbacks handed to
+  Windows bindings go through one small macro, `mac_loader_core::callback!`.
+- 🧷 **Mach-O wants an underscore.** A Rust `extern` function `foo` is the symbol `_foo` on
+  macOS and `foo` on Windows and Linux, but Mac-Loader's hand-written assembly defined `foo:`.
+  The new `asm_label!` macro gives macOS both spellings at one address: the underscore one for
+  Rust, the plain one for the assembly's own jumps.
+- 📜 **Windows-only assembler directives.** `.def`, `.scl`, `.seh_proc` and `.seh_pushreg`
+  describe a function to Windows' unwinder, and the macOS and Linux assemblers reject them
+  outright. They now come from `asm_def!` and `asm_seh!`, which output nothing off Windows.
+- 🧩 **A crate that vanishes off Windows.** Microsoft's `windows` crate starts with
+  `#![cfg(windows)]`, so on a Mac it is empty, and every D3D12 type in 117,000 lines of GPU code
+  disappeared. It is vendored now, with that line removed and pruned from 114 MB to about 4 MB.
+- 🧵 **Where a TEB lives on a Mac.** For Wine's benefit, macOS reserves two thread-specific
+  slots exactly where Windows code reads its thread block and TLS array: `gs:[0x30]` and
+  `gs:[0x58]`. The runtime puts the TEB there, and the shim's fast path checks one of them to
+  know whether a thread already has one.
+- 📏 **A rename that changed the length of things.** `b"larp"` is four bytes; `b"mac-loader"`
+  is ten. Three fixed-size things noticed at once: a store's file magic, a fake device id and an
+  8-byte buffer in a C runtime test. The test suite caught all three.
+- 🔤 **A missing German word.** The "3 levels down" texture setting from the Mac work had no
+  translation in six languages, and a test that checks every catalog said so. It now says
+  "3 Stufen tiefer", "3 niveaux en moins", "3 poziomy niżej", "3 seviye düşük", "降 3 级" and
+  "降 3 級".
+- 🔒 **Reading memory without crashing, the Mac way.** Windows code reads possibly-unmapped
+  memory by calling `ReadProcessMemory` on itself, which fails politely. On macOS the same thing
+  is `mach_vm_read_overwrite` on your own task: the kernel does the copy, and a missing page is
+  an error code instead of a crash.
+- 🏗️ **A build step that needed a Windows tool.** The build compiled hand-written shaders with
+  Microsoft's `dxc` on every build. A fresh Mac checkout has no `dxc`, so the very first Mac CI
+  build would have failed before compiling a line of Rust. Off Windows it is now a warning.
+
+More of these, with details and where they live in the code, are in
 **[HANDOFF.md](HANDOFF.md#-field-notes-interesting-things-found-along-the-way)**.
 
 ---
 
-## 🪟 On Windows?
+## 🍷 The Wine road (retired)
 
-Use the upstream **[larp-amd release](https://github.com/iceboerg00/larp-amd/releases/latest)**,
-which this fork is based on. On a PC the Mac changes stay off, so this fork behaves like it.
+Before the native road, this fork made the Windows build start under **Wine + Apple's
+D3DMetal** on macOS, tuned for 8 GB. It had a one-click "Mac kit", support for the free Game
+Porting Toolkit (Wine 7.7), and a long list of memory and frame-pacing changes. That road is
+**retired**: Mac-Loader is Mac only, and no Windows build is made. The code it added is still in
+the tree (much of the memory work helps the native build too), and its history is in
+[HANDOFF.md](HANDOFF.md#-the-wine-road-in-plain-words) and [docs/macos.md](docs/macos.md).
 
-## 🏗️ Building from source
+<details>
+<summary><b>What the Wine road did</b> (click to open)</summary>
 
-Windows 10/11 x64, Rust (`rust-toolchain.toml` picks the version), Visual Studio 2022 C++
-build tools and the Windows SDK (`dxc.exe`):
+### 🚀 How the Wine road was meant to start
 
-```powershell
-cargo build --release -p mac-loader
-```
+1. **No CrossOver needed.** You need **macOS 15.4+**, Rosetta 2 and a Wine with Apple's
+   D3DMetal. The free one: Apple's Game Porting Toolkit, packaged for Homebrew
+   (`brew install --cask gcenx/wine/game-porting-toolkit`; the launcher offers to run it).
+   That build is Wine 7.7 with D3DMetal 3.0; Mac-Loader now runs on Wine that old (experimental,
+   see below). CrossOver 24+ still works (`--crossover`).
+2. In this repository: **Actions → Mac kit → latest run → Artifacts → the Mac kit zip**.
+   *(That workflow was removed in December 2026, when Mac-Loader became Mac only. The kit's
+   files are still in `mac/`; building the Windows program they start now means an older
+   commit and a Windows machine.)*
+3. Unzip it twice, right-click **`Start on Mac.command` → Open**, pick your game folder.
+4. Wait. The first start translates every shader, which can take over an hour on this Mac.
 
-Or let GitHub build it: the **Mac kit** workflow (`.github/workflows/mac-kit.yml`) does this on
-every push. The native runtime builds anywhere with Rust on x86-64 Linux or macOS:
-`cargo test -p mac-loader-native`.
+Full guide, log reading and troubleshooting: **[docs/macos.md](docs/macos.md)**.
 
-> ⚠️ **Never run commands or scripts posted in issue comments**, especially lines with
-> `iex`, `irm`, `curl | sh` or `powershell`. Real fixes come as commits in this repository.
+Running with no Wine at all replaced this road: everything above this section.
+
+
+### 🧰 What the Wine road changed
+
+<details>
+<summary><b>Every change, and why</b> (click to open)</summary>
+
+| Change | Why |
+|---|---|
+| Detects Wine on macOS (`wine_get_host_version`) | Turns on Mac defaults; logs a `host ... Darwin` line |
+| A Mac GPU that D3DMetal shows as "AMD" is not treated as a Radeon | The AMD Windows driver workarounds don't apply to Metal |
+| Goes on without the D3D12 enhanced-barrier bit if the interfaces exist | Mac-Loader refused such GPUs outright; D3DMetal may leave the bit off |
+| Texture detail gets a **3 levels down** step; Macs default to 2 | 8 GB is shared by macOS, the GPU and the game |
+| GPU budget = 3/5 of what the system offers on unified memory | The "VRAM" is the same RAM the game uses |
+| Kept pipelines off on Mac (`MAC_LOADER_KEEP_DRAWN`) | Saves host RAM; costs a hitch at a pipeline's first draw |
+| Present skipped while the window is minimized | D3DMetal can hang for good when the window is hidden |
+| 30 fps cap by default on Mac (picture and effects untouched) | The console's own rate; steadier on a fanless Mac |
+| **Hot pages**: memory rewritten every frame is not re-armed for write tracking | Each re-arm costs a fault per 4 KiB page under Wine + Rosetta |
+| Even frame pacing on by default on Mac | No 45/21 ms judder when a frame just misses |
+| Short waits sleep inside the process under Wine (frame pacing, GPU value watch, controller polls) | A plain sleep under Wine is a wine server timer: a millisecond or more, with server round trips |
+| The game's long `Sleep(0)` busy-waits rest 0.1 ms a pass after 2 ms (`MAC_LOADER_SPIN_EASE`) | The render thread held one of the two fast cores for every wait on the GPU |
+| Asset streaming workers below the title's priority, cores − 2 | Streaming does not steal the frame threads' CPU |
+| Streaming workers reuse their read and inflate buffers | No allocate, zero and free (map and unmap under Wine) per request while the world streams |
+| Decoded-texture store: 24 GB cap, 64 MB write queue on Mac | 256 GB / 256 MB defaults do not fit a MacBook Neo |
+| Pipeline cache folder keyed by Wine + macOS, not vkd3d-proton's blob header | D3DMetal's blobs have no such header; compiled shaders are reused between runs |
+| Stored shader containers mapped from disk for the run, not copied into RAM | macOS can drop and re-read those pages; the start held that file twice and a copy of every container |
+| **Translated shaders' code kept in a mapped file**, not in RAM (`MAC_LOADER_SHADER_CODE_FILE`) | The code of every shader translated in a run was held in RAM for the whole run; now it is pages of one file of the run's, which macOS drops under pressure instead of swapping. Works on every OS |
+| **Runs on Wine 7.7 / 8.0** (the free Game Porting Toolkit build, Whisky, CrossOver 22/23), no CrossOver needed | Those Wines lack memory placeholders and five functions mac-loader.exe imported, so it would not even load. Now: the functions are looked up at run time; the game's physical memory is mapped with plain reservations when there are no placeholders (`MAC_LOADER_PLACEHOLDERS`); Wine's 32-bit address limits are enforced by Mac-Loader when Wine ignores them; a 26 KB `bcryptprimitives.dll` stand-in in the kit (`compat/`) gives Rust's runtime the `ProcessPrng` those Wines lack. Checked against upstream Wine 7.7's export lists with a linked mac-loader.exe: every import resolves (with the stand-in), but `RoOriginateErrorW`, a stub Mac-Loader no longer calls under Wine. Not yet run on a Mac |
+| Device errors no longer call `RoOriginateErrorW` under Wine | A stub in Wine before 11 (CrossOver 24/25 too): a refused device ended the run with "unimplemented function" instead of the reason |
+| Startup check: CPU features under Rosetta (Mac-Loader) | Without AVX2 the game stops at once; now it says so up front |
+| Startup check: can the GPU read game memory where it lies (`MAC_LOADER_UMA_PROBE`) | On a Mac the GPU's copies of game memory are the same RAM twice; the answer says whether they can go |
+| Memory breakdown in the log once a minute on Mac | Says where the 8 GB went: copies, textures, budget |
+| **Game memory copied inside the process** under Wine, not through Windows calls (`MAC_LOADER_WINE_IN_PLACE`) | Wine 9.0 to 9.10 (CrossOver 24 is 9.0) freezes the whole game for each of thousands of copies a frame on macOS; every Wine sends each write through the wineserver |
+| `mac/Start on Mac.command` + **Mac kit** workflow | One-click start; a Windows build without a Windows PC |
+
+</details>
+
+#### ⚙️ Mac switches
+
+<details>
+<summary><b>Environment variables with Mac defaults</b> (click to open)</summary>
+
+| Variable | Default on Mac | Meaning |
+|---|---|---|
+| `MAC_LOADER_MAC_DEFAULTS` | on | `0` behaves like a PC; `1` forces Mac defaults anywhere |
+| `MAC_LOADER_ENHANCED_BARRIERS` | `assume` | `require` refuses a GPU that reports no enhanced barriers |
+| `MAC_LOADER_TEXTURE_DETAIL` | `2` | `0` full … `3` lowest (launcher: `--textures N`) |
+| `MAC_LOADER_KEEP_DRAWN` | off | `1` keeps drawn pipelines in RAM again |
+| `MAC_LOADER_EVEN_PACING` | on | `0` lets a frame start early to catch up after a late one |
+| `MAC_LOADER_SPIN_EASE` | on | `0` lets the game's `Sleep(0)` busy-waits spin as on a PC |
+| `MAC_LOADER_WATCH_HOT` | `100` (ms) | `0` re-arms write tracking on every page at every asking, as on a PC |
+| `MAC_LOADER_UMA_PROBE` | on | `0` skips the startup check of whether the GPU can read game memory in place |
+| `MAC_LOADER_WINE_IN_PLACE` | on | `0` copies game memory through Windows calls again (`1` turns it on under any Wine) |
+| `MAC_LOADER_SHADER_CODE_FILE` | on | `0` keeps translated shaders' code in RAM again |
+| `MAC_LOADER_PLACEHOLDERS` | on where the host has them | `0` maps the game's memory without memory placeholders, as on Wine before 9.0 (to try that path anywhere) |
+
+</details>
+
+Every other `MAC_LOADER_*` switch is in [docs/environment-variables.md](docs/environment-variables.md)
+(written for the Windows builds; some rows describe upstream features).
+
+#### 🧠 Why the game needs so much memory
+
+The game is a Series S title and plans for 7.6 GB of its own, nearly all of the Mac's 8 GB.
+Mac-Loader also keeps a second copy of what the GPU reads: textures in the GPU's format, the game's
+buffers, and 4 MB chunks of other game memory (3.3 GB of those in one measured PC run). On a PC
+those copies live in the graphics card; on a Mac they share the same RAM. Wine keeps the game's
+main memory in a temporary file on macOS, so when RAM runs out macOS writes it to disk instead of
+compressing it. The fix that keeps every texture and effect is letting the GPU read game memory
+directly; the `host device: unified memory` log line says whether D3DMetal allows it. Details:
+[docs/macos.md](docs/macos.md#why-it-needs-so-much-memory).
+
+
+</details>
 
 ---
 
 ## 🙏 Credits and license
 
-- **Mac port: [A6thGraderFr](https://github.com/A6thGraderFr)**, who made this fork: the Mac
-  support under Wine, the free-Wine (no CrossOver) path, the Mac kit, and the no-Wine native
-  runtime in `crates/mac-loader-native` (its memory, loader, threads, exceptions, C runtime and
-  kernel32).
-- **[larp-amd](https://github.com/iceboerg00/larp-amd)**, **[Mac-Loader](https://github.com/larpcity/larp)**
-  and the **[gamingwithhomie/larp](https://github.com/gamingwithhomie/larp)** fork, with their contributors.
-- **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and contributors, the base of Mac-Loader.
+- **Mac port and Mac-Loader: [A6thGraderFr](https://github.com/A6thGraderFr)**, who made this
+  fork: the Mac support under Wine, the free-Wine path, the no-Wine native runtime
+  (`mac-loader-native`: memory, loader, threads, exceptions, C runtime, kernel32), the Win32
+  shim, and Mac-Loader as a macOS program.
+- **[larp-amd](https://github.com/iceboerg00/larp-amd)**, **[larp](https://github.com/larpcity/larp)**
+  and the **[gamingwithhomie/larp](https://github.com/gamingwithhomie/larp)** fork, with their
+  contributors: the compatibility layer Mac-Loader grew from.
+- **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and contributors, the base of larp.
 - **[Darner](https://github.com/tyr0nsur/Darner)** (DualSense, button prompts, mouse camera) and
   **MrEikka/jaxe** (RX 6000 fixes).
+- Microsoft's **[windows-rs](https://github.com/microsoft/windows-rs)** (MIT or Apache-2.0),
+  vendored in `third_party/`.
 
 Licensed under **GPL-3.0-or-later**. See [LICENSE](LICENSE).
+
+> ⚠️ **Never run commands or scripts posted in issue comments**, especially lines with
+> `curl | sh`, `iex`, `irm` or `powershell`. Real fixes come as commits in this repository.

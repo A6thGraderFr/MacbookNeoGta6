@@ -1,12 +1,21 @@
 # Running natively on macOS (no Wine): plan and state
 
-mac-loader runs the title's own x86-64 machine code inside its process. On a Mac today that process
-is a Windows program under Wine (the free Game Porting Toolkit build, or CrossOver), and
-Rosetta runs the x86-64 code. The native port removes Wine: Mac-Loader becomes an x86-64 macOS
-program (Rosetta still runs it on Apple silicon) that provides the Windows platform the
-title's code expects by itself, on POSIX.
+Mac-Loader runs the title's own x86-64 machine code inside its process. That process used to be
+a Windows program under Wine (the Wine road, now retired). The native port removes Wine:
+Mac-Loader is an x86-64 macOS program (Rosetta runs it on Apple silicon) that provides the
+Windows platform the title's code expects by itself, on POSIX.
 
-**State (9 December 2026): the bottom layers, the title's C runtime and the Windows API
+**State (10 December 2026): Mac-Loader itself builds as a macOS program.** Every crate builds
+for `x86_64-apple-darwin`, and the loader's own Windows calls (175 symbols) are answered by
+`crates/mac-loader-win32`: 73 forwarded to `mac-loader-native` through a thunk that moves the
+arguments from the C convention to Windows', 94 stand-ins that return each function's failure,
+and 8 written for macOS (`ReadProcessMemory` over `mach_vm_read_overwrite`, and friends).
+`mac-loader run` maps a program and binds every import with no Wine; all 419 tests of the
+workspace pass in the native build on Linux. There is no picture: Direct3D 12 and DXGI are
+stand-ins until the Metal backend lands. How it works and what was checked: `HANDOFF.md`,
+"This round: Mac-Loader itself, as a macOS program".
+
+**State of the runtime (9 December 2026): the bottom layers, the title's C runtime and the Windows API
 (`kernel32`) exist and are tested; Windows programs run natively; the game does not yet.**
 They are built and tested on Linux x86-64, which shares the code (only the `gs` set-up and the
 signal-context layout differ), and **CI runs the same tests on an Apple silicon Mac, as an
@@ -304,12 +313,16 @@ ones, over `vm`, `section`, `image`, `teb`, `exception` and the host's threads a
 
 ## What is left, in order
 
-1. **Bind the real title's imports to Mac-Loader's runtime** and start it with `process::load` and
+1. ✅ **Bind the real title's imports to Mac-Loader's runtime** and start it with `process::load` and
    `Title::run`. Done for programs that import the C runtime and `kernel32`, and for programs
    that bring their own DLLs (see `hello.exe`, `winapi.exe` and `everything.exe`). What
    remains is item 2 (the title's console imports are Mac-Loader's own HLE modules), and whatever
    of the "not in it yet" lists of the C runtime and `kernel32` the title imports.
-2. **`mac-loader-hle` and `mac-loader-gpu` off Windows.** Both use the `windows` crate throughout
+2. ✅ **`mac-loader-hle` and `mac-loader-gpu` off Windows: done differently (10 December).**
+   Instead of rewriting their Windows calls, the `windows` crate is vendored so it builds for
+   macOS, and `mac-loader-win32` answers the calls with `mac-loader-native`'s functions; the
+   GPU's Direct3D calls are stand-ins for now. Audio still needs a macOS implementation. The
+   original plan, kept for reference: both use the `windows` crate throughout
    (167k lines together), which does not build for macOS. The memory, section, thread and
    exception calls map onto `mac-loader-native` one for one: `xmem` onto `vm` and `section`, the
    vectored handlers onto `exception::add_vectored_handler`. Files, events, waits and threads can
@@ -322,6 +335,11 @@ ones, over `vm`, `section`, `image`, `teb`, `exception` and the host's threads a
 4. **`KUSER_SHARED_DATA` on macOS** (done in `shared`): `0x7ffe0000` is inside the 4 GiB
    `__PAGEZERO` a macOS binary gets by default, so Mac-Loader's binary must be linked with
    `-pagezero_size 0x1000` for the page to go there (the start continues without it).
+   **Not set yet** for the `mac-loader` binary. It matters beyond this page too: `xmem` reserves
+   a 512 MiB cushion below 4 GiB for the title's 32-bit allocations, and that range is all
+   `__PAGEZERO` by default. The likely fix is one line in `apps/mac-loader/build.rs`
+   (`cargo:rustc-link-arg-bins=-Wl,-pagezero_size,0x1000` when the target is macOS), to be
+   tried on the Mac CI job.
 5. **The console-instruction loop.** Rosetta has no `clzero` (nor SSE4a's `extrq`/`insertq`):
    each one costs a signal and a dispatch, and the title zeroes memory with a `clzero` loop all
    through a frame. `mac-loader-loader`'s emulation already does a whole loop per exception;

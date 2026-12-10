@@ -1,4 +1,9 @@
-# Mac-Loader on a Mac (experimental)
+# Mac-Loader on a Mac under Wine (retired)
+
+> **This road is retired (December 2026).** Mac-Loader is now a native macOS program with no
+> Wine (see the README and `docs/native-macos.md`), and the workflow that built the Windows
+> program and packed the Mac kit described below has been deleted. This page is kept as the
+> record of the Wine road: what it needed, how it was tuned for 8 GB, and what it found.
 
 This fork adds a jerry-rigged path for Apple silicon Macs, aimed at the
 **8 GB MacBook Neo (A18 Pro)**. It is an experiment: expect it to crash, to
