@@ -10,6 +10,13 @@ pub unsafe fn marshaler(outer: IUnknown, result: *mut *mut c_void) -> HRESULT {
     unsafe {
         let mut marshaler_raw = null_mut();
         _ = CoCreateFreeThreadedMarshaler(null_mut(), &mut marshaler_raw);
+        // Off Windows there is no COM to marshal through (Mac-Loader's stand-in makes none): the
+        // object is not marshalable, which is an answer, not a failed allocation.
+        #[cfg(not(windows))]
+        if marshaler_raw.is_null() {
+            *result = null_mut();
+            return crate::imp::E_NOINTERFACE;
+        }
         assert!(!marshaler_raw.is_null(), "allocation failed");
         let marshaler: IUnknown = transmute(marshaler_raw);
 

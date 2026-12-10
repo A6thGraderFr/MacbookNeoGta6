@@ -361,46 +361,46 @@ impl ID3D12Device_Impl for Device_Impl {
         Device::GetDescriptorHandleIncrementSize(self, descriptorheaptype)
     }
     fn CreateRootSignature(&self, nodemask: u32, pblobwithrootsignature: *const core::ffi::c_void, bloblengthinbytes: usize, riid: *const windows_core::GUID, ppvrootsignature: *mut *mut core::ffi::c_void) -> windows_core::Result<()> {
-        crate::d3d12::stub::missing("ID3D12Device::CreateRootSignature"); Err(windows::Win32::Foundation::E_NOTIMPL.into())
+        Device::CreateRootSignature(self, nodemask, pblobwithrootsignature, bloblengthinbytes, riid, ppvrootsignature)
     }
     fn CreateConstantBufferView(&self, pdesc: *const D3D12_CONSTANT_BUFFER_VIEW_DESC, destdescriptor: &D3D12_CPU_DESCRIPTOR_HANDLE) {
-        crate::d3d12::stub::missing("ID3D12Device::CreateConstantBufferView");
+        Device::CreateConstantBufferView(self, pdesc, destdescriptor)
     }
     fn CreateShaderResourceView(&self, presource: windows_core::Ref<ID3D12Resource>, pdesc: *const D3D12_SHADER_RESOURCE_VIEW_DESC, destdescriptor: &D3D12_CPU_DESCRIPTOR_HANDLE) {
-        crate::d3d12::stub::missing("ID3D12Device::CreateShaderResourceView");
+        Device::CreateShaderResourceView(self, presource, pdesc, destdescriptor)
     }
     fn CreateUnorderedAccessView(&self, presource: windows_core::Ref<ID3D12Resource>, pcounterresource: windows_core::Ref<ID3D12Resource>, pdesc: *const D3D12_UNORDERED_ACCESS_VIEW_DESC, destdescriptor: &D3D12_CPU_DESCRIPTOR_HANDLE) {
-        crate::d3d12::stub::missing("ID3D12Device::CreateUnorderedAccessView");
+        Device::CreateUnorderedAccessView(self, presource, pcounterresource, pdesc, destdescriptor)
     }
     fn CreateRenderTargetView(&self, presource: windows_core::Ref<ID3D12Resource>, pdesc: *const D3D12_RENDER_TARGET_VIEW_DESC, destdescriptor: &D3D12_CPU_DESCRIPTOR_HANDLE) {
         Device::CreateRenderTargetView(self, presource, pdesc, destdescriptor)
     }
     fn CreateDepthStencilView(&self, presource: windows_core::Ref<ID3D12Resource>, pdesc: *const D3D12_DEPTH_STENCIL_VIEW_DESC, destdescriptor: &D3D12_CPU_DESCRIPTOR_HANDLE) {
-        crate::d3d12::stub::missing("ID3D12Device::CreateDepthStencilView");
+        Device::CreateDepthStencilView(self, presource, pdesc, destdescriptor)
     }
     fn CreateSampler(&self, pdesc: *const D3D12_SAMPLER_DESC, destdescriptor: &D3D12_CPU_DESCRIPTOR_HANDLE) {
-        crate::d3d12::stub::missing("ID3D12Device::CreateSampler");
+        Device::CreateSampler(self, pdesc, destdescriptor)
     }
     fn CopyDescriptors(&self, numdestdescriptorranges: u32, pdestdescriptorrangestarts: *const D3D12_CPU_DESCRIPTOR_HANDLE, pdestdescriptorrangesizes: *const u32, numsrcdescriptorranges: u32, psrcdescriptorrangestarts: *const D3D12_CPU_DESCRIPTOR_HANDLE, psrcdescriptorrangesizes: *const u32, descriptorheapstype: D3D12_DESCRIPTOR_HEAP_TYPE) {
-        crate::d3d12::stub::missing("ID3D12Device::CopyDescriptors");
+        Device::CopyDescriptors(self, numdestdescriptorranges, pdestdescriptorrangestarts, pdestdescriptorrangesizes, numsrcdescriptorranges, psrcdescriptorrangestarts, psrcdescriptorrangesizes, descriptorheapstype)
     }
     fn CopyDescriptorsSimple(&self, numdescriptors: u32, destdescriptorrangestart: &D3D12_CPU_DESCRIPTOR_HANDLE, srcdescriptorrangestart: &D3D12_CPU_DESCRIPTOR_HANDLE, descriptorheapstype: D3D12_DESCRIPTOR_HEAP_TYPE) {
-        crate::d3d12::stub::missing("ID3D12Device::CopyDescriptorsSimple");
+        Device::CopyDescriptorsSimple(self, numdescriptors, destdescriptorrangestart, srcdescriptorrangestart, descriptorheapstype)
     }
     fn GetResourceAllocationInfo(&self, visiblemask: u32, numresourcedescs: u32, presourcedescs: *const D3D12_RESOURCE_DESC) -> D3D12_RESOURCE_ALLOCATION_INFO {
-        crate::d3d12::stub::missing("ID3D12Device::GetResourceAllocationInfo"); Default::default()
+        Device::GetResourceAllocationInfo(self, visiblemask, numresourcedescs, presourcedescs)
     }
     fn GetCustomHeapProperties(&self, nodemask: u32, heaptype: D3D12_HEAP_TYPE) -> D3D12_HEAP_PROPERTIES {
         crate::d3d12::stub::missing("ID3D12Device::GetCustomHeapProperties"); Default::default()
     }
     fn CreateCommittedResource(&self, pheapproperties: *const D3D12_HEAP_PROPERTIES, heapflags: D3D12_HEAP_FLAGS, pdesc: *const D3D12_RESOURCE_DESC, initialresourcestate: D3D12_RESOURCE_STATES, poptimizedclearvalue: *const D3D12_CLEAR_VALUE, riidresource: *const windows_core::GUID, ppvresource: *mut *mut core::ffi::c_void) -> windows_core::Result<()> {
-        crate::d3d12::stub::missing("ID3D12Device::CreateCommittedResource"); Err(windows::Win32::Foundation::E_NOTIMPL.into())
+        Device::CreateCommittedResource(self, pheapproperties, heapflags, pdesc, initialresourcestate, poptimizedclearvalue, riidresource, ppvresource)
     }
     fn CreateHeap(&self, pdesc: *const D3D12_HEAP_DESC, riid: *const windows_core::GUID, ppvheap: *mut *mut core::ffi::c_void) -> windows_core::Result<()> {
-        crate::d3d12::stub::missing("ID3D12Device::CreateHeap"); Err(windows::Win32::Foundation::E_NOTIMPL.into())
+        Device::CreateHeap(self, pdesc, riid, ppvheap)
     }
     fn CreatePlacedResource(&self, pheap: windows_core::Ref<ID3D12Heap>, heapoffset: u64, pdesc: *const D3D12_RESOURCE_DESC, initialstate: D3D12_RESOURCE_STATES, poptimizedclearvalue: *const D3D12_CLEAR_VALUE, riid: *const windows_core::GUID, ppvresource: *mut *mut core::ffi::c_void) -> windows_core::Result<()> {
-        crate::d3d12::stub::missing("ID3D12Device::CreatePlacedResource"); Err(windows::Win32::Foundation::E_NOTIMPL.into())
+        Device::CreatePlacedResource(self, pheap, heapoffset, pdesc, initialstate, poptimizedclearvalue, riid, ppvresource)
     }
     fn CreateReservedResource(&self, pdesc: *const D3D12_RESOURCE_DESC, initialstate: D3D12_RESOURCE_STATES, poptimizedclearvalue: *const D3D12_CLEAR_VALUE, riid: *const windows_core::GUID, ppvresource: *mut *mut core::ffi::c_void) -> windows_core::Result<()> {
         crate::d3d12::stub::missing("ID3D12Device::CreateReservedResource"); Err(windows::Win32::Foundation::E_NOTIMPL.into())
@@ -427,7 +427,7 @@ impl ID3D12Device_Impl for Device_Impl {
         Device::GetDeviceRemovedReason(self)
     }
     fn GetCopyableFootprints(&self, presourcedesc: *const D3D12_RESOURCE_DESC, firstsubresource: u32, numsubresources: u32, baseoffset: u64, playouts: *mut D3D12_PLACED_SUBRESOURCE_FOOTPRINT, pnumrows: *mut u32, prowsizeinbytes: *mut u64, ptotalbytes: *mut u64) {
-        crate::d3d12::stub::missing("ID3D12Device::GetCopyableFootprints");
+        Device::GetCopyableFootprints(self, presourcedesc, firstsubresource, numsubresources, baseoffset, playouts, pnumrows, prowsizeinbytes, ptotalbytes)
     }
     fn CreateQueryHeap(&self, pdesc: *const D3D12_QUERY_HEAP_DESC, riid: *const windows_core::GUID, ppvheap: *mut *mut core::ffi::c_void) -> windows_core::Result<()> {
         crate::d3d12::stub::missing("ID3D12Device::CreateQueryHeap"); Err(windows::Win32::Foundation::E_NOTIMPL.into())
@@ -484,16 +484,16 @@ impl ID3D12Device4_Impl for Device_Impl {
         crate::d3d12::stub::missing("ID3D12Device4::CreateProtectedResourceSession"); Err(windows::Win32::Foundation::E_NOTIMPL.into())
     }
     fn CreateCommittedResource1(&self, pheapproperties: *const D3D12_HEAP_PROPERTIES, heapflags: D3D12_HEAP_FLAGS, pdesc: *const D3D12_RESOURCE_DESC, initialresourcestate: D3D12_RESOURCE_STATES, poptimizedclearvalue: *const D3D12_CLEAR_VALUE, pprotectedsession: windows_core::Ref<ID3D12ProtectedResourceSession>, riidresource: *const windows_core::GUID, ppvresource: *mut *mut core::ffi::c_void) -> windows_core::Result<()> {
-        crate::d3d12::stub::missing("ID3D12Device4::CreateCommittedResource1"); Err(windows::Win32::Foundation::E_NOTIMPL.into())
+        Device::CreateCommittedResource1(self, pheapproperties, heapflags, pdesc, initialresourcestate, poptimizedclearvalue, pprotectedsession, riidresource, ppvresource)
     }
     fn CreateHeap1(&self, pdesc: *const D3D12_HEAP_DESC, pprotectedsession: windows_core::Ref<ID3D12ProtectedResourceSession>, riid: *const windows_core::GUID, ppvheap: *mut *mut core::ffi::c_void) -> windows_core::Result<()> {
-        crate::d3d12::stub::missing("ID3D12Device4::CreateHeap1"); Err(windows::Win32::Foundation::E_NOTIMPL.into())
+        Device::CreateHeap1(self, pdesc, pprotectedsession, riid, ppvheap)
     }
     fn CreateReservedResource1(&self, pdesc: *const D3D12_RESOURCE_DESC, initialstate: D3D12_RESOURCE_STATES, poptimizedclearvalue: *const D3D12_CLEAR_VALUE, pprotectedsession: windows_core::Ref<ID3D12ProtectedResourceSession>, riid: *const windows_core::GUID, ppvresource: *mut *mut core::ffi::c_void) -> windows_core::Result<()> {
         crate::d3d12::stub::missing("ID3D12Device4::CreateReservedResource1"); Err(windows::Win32::Foundation::E_NOTIMPL.into())
     }
     fn GetResourceAllocationInfo1(&self, visiblemask: u32, numresourcedescs: u32, presourcedescs: *const D3D12_RESOURCE_DESC, presourceallocationinfo1: *mut D3D12_RESOURCE_ALLOCATION_INFO1) -> D3D12_RESOURCE_ALLOCATION_INFO {
-        crate::d3d12::stub::missing("ID3D12Device4::GetResourceAllocationInfo1"); Default::default()
+        Device::GetResourceAllocationInfo1(self, visiblemask, numresourcedescs, presourcedescs, presourceallocationinfo1)
     }
 }
 
@@ -541,19 +541,19 @@ impl ID3D12Device7_Impl for Device_Impl {
 
 impl ID3D12Device8_Impl for Device_Impl {
     fn GetResourceAllocationInfo2(&self, visiblemask: u32, numresourcedescs: u32, presourcedescs: *const D3D12_RESOURCE_DESC1, presourceallocationinfo1: *mut D3D12_RESOURCE_ALLOCATION_INFO1) -> D3D12_RESOURCE_ALLOCATION_INFO {
-        crate::d3d12::stub::missing("ID3D12Device8::GetResourceAllocationInfo2"); Default::default()
+        Device::GetResourceAllocationInfo2(self, visiblemask, numresourcedescs, presourcedescs, presourceallocationinfo1)
     }
     fn CreateCommittedResource2(&self, pheapproperties: *const D3D12_HEAP_PROPERTIES, heapflags: D3D12_HEAP_FLAGS, pdesc: *const D3D12_RESOURCE_DESC1, initialresourcestate: D3D12_RESOURCE_STATES, poptimizedclearvalue: *const D3D12_CLEAR_VALUE, pprotectedsession: windows_core::Ref<ID3D12ProtectedResourceSession>, riidresource: *const windows_core::GUID, ppvresource: *mut *mut core::ffi::c_void) -> windows_core::Result<()> {
-        crate::d3d12::stub::missing("ID3D12Device8::CreateCommittedResource2"); Err(windows::Win32::Foundation::E_NOTIMPL.into())
+        Device::CreateCommittedResource2(self, pheapproperties, heapflags, pdesc, initialresourcestate, poptimizedclearvalue, pprotectedsession, riidresource, ppvresource)
     }
     fn CreatePlacedResource1(&self, pheap: windows_core::Ref<ID3D12Heap>, heapoffset: u64, pdesc: *const D3D12_RESOURCE_DESC1, initialstate: D3D12_RESOURCE_STATES, poptimizedclearvalue: *const D3D12_CLEAR_VALUE, riid: *const windows_core::GUID, ppvresource: *mut *mut core::ffi::c_void) -> windows_core::Result<()> {
-        crate::d3d12::stub::missing("ID3D12Device8::CreatePlacedResource1"); Err(windows::Win32::Foundation::E_NOTIMPL.into())
+        Device::CreatePlacedResource1(self, pheap, heapoffset, pdesc, initialstate, poptimizedclearvalue, riid, ppvresource)
     }
     fn CreateSamplerFeedbackUnorderedAccessView(&self, ptargetedresource: windows_core::Ref<ID3D12Resource>, pfeedbackresource: windows_core::Ref<ID3D12Resource>, destdescriptor: &D3D12_CPU_DESCRIPTOR_HANDLE) {
         crate::d3d12::stub::missing("ID3D12Device8::CreateSamplerFeedbackUnorderedAccessView");
     }
     fn GetCopyableFootprints1(&self, presourcedesc: *const D3D12_RESOURCE_DESC1, firstsubresource: u32, numsubresources: u32, baseoffset: u64, playouts: *mut D3D12_PLACED_SUBRESOURCE_FOOTPRINT, pnumrows: *mut u32, prowsizeinbytes: *mut u64, ptotalbytes: *mut u64) {
-        crate::d3d12::stub::missing("ID3D12Device8::GetCopyableFootprints1");
+        Device::GetCopyableFootprints1(self, presourcedesc, firstsubresource, numsubresources, baseoffset, playouts, pnumrows, prowsizeinbytes, ptotalbytes)
     }
 }
 
@@ -571,10 +571,10 @@ impl ID3D12Device9_Impl for Device_Impl {
 
 impl ID3D12Device10_Impl for Device_Impl {
     fn CreateCommittedResource3(&self, pheapproperties: *const D3D12_HEAP_PROPERTIES, heapflags: D3D12_HEAP_FLAGS, pdesc: *const D3D12_RESOURCE_DESC1, initiallayout: D3D12_BARRIER_LAYOUT, poptimizedclearvalue: *const D3D12_CLEAR_VALUE, pprotectedsession: windows_core::Ref<ID3D12ProtectedResourceSession>, numcastableformats: u32, pcastableformats: *const windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT, riidresource: *const windows_core::GUID, ppvresource: *mut *mut core::ffi::c_void) -> windows_core::Result<()> {
-        crate::d3d12::stub::missing("ID3D12Device10::CreateCommittedResource3"); Err(windows::Win32::Foundation::E_NOTIMPL.into())
+        Device::CreateCommittedResource3(self, pheapproperties, heapflags, pdesc, initiallayout, poptimizedclearvalue, pprotectedsession, numcastableformats, pcastableformats, riidresource, ppvresource)
     }
     fn CreatePlacedResource2(&self, pheap: windows_core::Ref<ID3D12Heap>, heapoffset: u64, pdesc: *const D3D12_RESOURCE_DESC1, initiallayout: D3D12_BARRIER_LAYOUT, poptimizedclearvalue: *const D3D12_CLEAR_VALUE, numcastableformats: u32, pcastableformats: *const windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT, riid: *const windows_core::GUID, ppvresource: *mut *mut core::ffi::c_void) -> windows_core::Result<()> {
-        crate::d3d12::stub::missing("ID3D12Device10::CreatePlacedResource2"); Err(windows::Win32::Foundation::E_NOTIMPL.into())
+        Device::CreatePlacedResource2(self, pheap, heapoffset, pdesc, initiallayout, poptimizedclearvalue, numcastableformats, pcastableformats, riid, ppvresource)
     }
     fn CreateReservedResource2(&self, pdesc: *const D3D12_RESOURCE_DESC, initiallayout: D3D12_BARRIER_LAYOUT, poptimizedclearvalue: *const D3D12_CLEAR_VALUE, pprotectedsession: windows_core::Ref<ID3D12ProtectedResourceSession>, numcastableformats: u32, pcastableformats: *const windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT, riid: *const windows_core::GUID, ppvresource: *mut *mut core::ffi::c_void) -> windows_core::Result<()> {
         crate::d3d12::stub::missing("ID3D12Device10::CreateReservedResource2"); Err(windows::Win32::Foundation::E_NOTIMPL.into())
@@ -583,13 +583,13 @@ impl ID3D12Device10_Impl for Device_Impl {
 
 impl ID3D12Device11_Impl for Device_Impl {
     fn CreateSampler2(&self, pdesc: *const D3D12_SAMPLER_DESC2, destdescriptor: &D3D12_CPU_DESCRIPTOR_HANDLE) {
-        crate::d3d12::stub::missing("ID3D12Device11::CreateSampler2");
+        Device::CreateSampler2(self, pdesc, destdescriptor)
     }
 }
 
 impl ID3D12Device12_Impl for Device_Impl {
     fn GetResourceAllocationInfo3(&self, visiblemask: u32, numresourcedescs: u32, presourcedescs: *const D3D12_RESOURCE_DESC1, pnumcastableformats: *const u32, ppcastableformats: *const *const windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT, presourceallocationinfo1: *mut D3D12_RESOURCE_ALLOCATION_INFO1) -> D3D12_RESOURCE_ALLOCATION_INFO {
-        crate::d3d12::stub::missing("ID3D12Device12::GetResourceAllocationInfo3"); Default::default()
+        Device::GetResourceAllocationInfo3(self, visiblemask, numresourcedescs, presourcedescs, pnumcastableformats, ppcastableformats, presourceallocationinfo1)
     }
 }
 
@@ -781,13 +781,13 @@ impl ID3D12GraphicsCommandList_Impl for CommandList_Impl {
         crate::d3d12::stub::missing("ID3D12GraphicsCommandList::Dispatch");
     }
     fn CopyBufferRegion(&self, pdstbuffer: windows_core::Ref<ID3D12Resource>, dstoffset: u64, psrcbuffer: windows_core::Ref<ID3D12Resource>, srcoffset: u64, numbytes: u64) {
-        crate::d3d12::stub::missing("ID3D12GraphicsCommandList::CopyBufferRegion");
+        CommandList::CopyBufferRegion(self, pdstbuffer, dstoffset, psrcbuffer, srcoffset, numbytes)
     }
     fn CopyTextureRegion(&self, pdst: *const D3D12_TEXTURE_COPY_LOCATION, dstx: u32, dsty: u32, dstz: u32, psrc: *const D3D12_TEXTURE_COPY_LOCATION, psrcbox: *const D3D12_BOX) {
-        crate::d3d12::stub::missing("ID3D12GraphicsCommandList::CopyTextureRegion");
+        CommandList::CopyTextureRegion(self, pdst, dstx, dsty, dstz, psrc, psrcbox)
     }
     fn CopyResource(&self, pdstresource: windows_core::Ref<ID3D12Resource>, psrcresource: windows_core::Ref<ID3D12Resource>) {
-        crate::d3d12::stub::missing("ID3D12GraphicsCommandList::CopyResource");
+        CommandList::CopyResource(self, pdstresource, psrcresource)
     }
     fn CopyTiles(&self, ptiledresource: windows_core::Ref<ID3D12Resource>, ptileregionstartcoordinate: *const D3D12_TILED_RESOURCE_COORDINATE, ptileregionsize: *const D3D12_TILE_REGION_SIZE, pbuffer: windows_core::Ref<ID3D12Resource>, bufferstartoffsetinbytes: u64, flags: D3D12_TILE_COPY_FLAGS) {
         crate::d3d12::stub::missing("ID3D12GraphicsCommandList::CopyTiles");
@@ -877,7 +877,7 @@ impl ID3D12GraphicsCommandList_Impl for CommandList_Impl {
         crate::d3d12::stub::missing("ID3D12GraphicsCommandList::OMSetRenderTargets");
     }
     fn ClearDepthStencilView(&self, depthstencilview: &D3D12_CPU_DESCRIPTOR_HANDLE, clearflags: D3D12_CLEAR_FLAGS, depth: f32, stencil: u8, numrects: u32, prects: *const windows::Win32::Foundation::RECT) {
-        crate::d3d12::stub::missing("ID3D12GraphicsCommandList::ClearDepthStencilView");
+        CommandList::ClearDepthStencilView(self, depthstencilview, clearflags, depth, stencil, numrects, prects)
     }
     fn ClearRenderTargetView(&self, rendertargetview: &D3D12_CPU_DESCRIPTOR_HANDLE, colorrgba: *const f32, numrects: u32, prects: *const windows::Win32::Foundation::RECT) {
         CommandList::ClearRenderTargetView(self, rendertargetview, colorrgba, numrects, prects)
@@ -1061,10 +1061,10 @@ impl ID3D12Pageable_Impl for Resource_Impl {}
 
 impl ID3D12Resource_Impl for Resource_Impl {
     fn Map(&self, subresource: u32, preadrange: *const D3D12_RANGE, ppdata: *mut *mut core::ffi::c_void) -> windows_core::Result<()> {
-        crate::d3d12::stub::missing("ID3D12Resource::Map"); Err(windows::Win32::Foundation::E_NOTIMPL.into())
+        Resource::Map(self, subresource, preadrange, ppdata)
     }
     fn Unmap(&self, subresource: u32, pwrittenrange: *const D3D12_RANGE) {
-        crate::d3d12::stub::missing("ID3D12Resource::Unmap");
+        Resource::Unmap(self, subresource, pwrittenrange)
     }
     fn GetDesc(&self) -> D3D12_RESOURCE_DESC {
         Resource::GetDesc(self)
@@ -1079,7 +1079,7 @@ impl ID3D12Resource_Impl for Resource_Impl {
         crate::d3d12::stub::missing("ID3D12Resource::ReadFromSubresource"); Err(windows::Win32::Foundation::E_NOTIMPL.into())
     }
     fn GetHeapProperties(&self, pheapproperties: *mut D3D12_HEAP_PROPERTIES, pheapflags: *mut D3D12_HEAP_FLAGS) -> windows_core::Result<()> {
-        crate::d3d12::stub::missing("ID3D12Resource::GetHeapProperties"); Err(windows::Win32::Foundation::E_NOTIMPL.into())
+        Resource::GetHeapProperties(self, pheapproperties, pheapflags)
     }
 }
 
@@ -1095,16 +1095,76 @@ impl ID3D12Resource2_Impl for Resource_Impl {
     }
 }
 
+impl ID3D12Object_Impl for Heap_Impl {
+    fn GetPrivateData(&self, guid: *const windows_core::GUID, pdatasize: *mut u32, pdata: *mut core::ffi::c_void) -> windows_core::Result<()> {
+        Err(windows::Win32::Graphics::Dxgi::DXGI_ERROR_NOT_FOUND.into())
+    }
+    fn SetPrivateData(&self, guid: *const windows_core::GUID, datasize: u32, pdata: *const core::ffi::c_void) -> windows_core::Result<()> {
+        Ok(())
+    }
+    fn SetPrivateDataInterface(&self, guid: *const windows_core::GUID, pdata: windows_core::Ref<windows_core::IUnknown>) -> windows_core::Result<()> {
+        Ok(())
+    }
+    fn SetName(&self, name: &windows_core::PCWSTR) -> windows_core::Result<()> {
+        Heap::SetName(self, name)
+    }
+}
+
+impl ID3D12DeviceChild_Impl for Heap_Impl {
+    fn GetDevice(&self, riid: *const windows_core::GUID, ppvdevice: *mut *mut core::ffi::c_void) -> windows_core::Result<()> {
+        crate::d3d12::query(&self.device, riid, ppvdevice)
+    }
+}
+
+impl ID3D12Pageable_Impl for Heap_Impl {}
+
+impl ID3D12Heap_Impl for Heap_Impl {
+    fn GetDesc(&self) -> D3D12_HEAP_DESC {
+        Heap::GetDesc(self)
+    }
+}
+
+impl ID3D12Heap1_Impl for Heap_Impl {
+    fn GetProtectedResourceSession(&self, riid: *const windows_core::GUID, ppprotectedsession: *mut *mut core::ffi::c_void) -> windows_core::Result<()> {
+        crate::d3d12::stub::missing("ID3D12Heap1::GetProtectedResourceSession"); Err(windows::Win32::Foundation::E_NOTIMPL.into())
+    }
+}
+
+impl ID3D12Object_Impl for RootSignature_Impl {
+    fn GetPrivateData(&self, guid: *const windows_core::GUID, pdatasize: *mut u32, pdata: *mut core::ffi::c_void) -> windows_core::Result<()> {
+        Err(windows::Win32::Graphics::Dxgi::DXGI_ERROR_NOT_FOUND.into())
+    }
+    fn SetPrivateData(&self, guid: *const windows_core::GUID, datasize: u32, pdata: *const core::ffi::c_void) -> windows_core::Result<()> {
+        Ok(())
+    }
+    fn SetPrivateDataInterface(&self, guid: *const windows_core::GUID, pdata: windows_core::Ref<windows_core::IUnknown>) -> windows_core::Result<()> {
+        Ok(())
+    }
+    fn SetName(&self, name: &windows_core::PCWSTR) -> windows_core::Result<()> {
+        Ok(())
+    }
+}
+
+impl ID3D12DeviceChild_Impl for RootSignature_Impl {
+    fn GetDevice(&self, riid: *const windows_core::GUID, ppvdevice: *mut *mut core::ffi::c_void) -> windows_core::Result<()> {
+        crate::d3d12::query(&self.device, riid, ppvdevice)
+    }
+}
+
+impl ID3D12RootSignature_Impl for RootSignature_Impl {}
+
 /// Each object's methods: (struct, written or answered, not written yet), for the docs and the log.
 pub(crate) const COUNTS: &[(&str, usize, usize)] = &[
     ("Factory", 15, 12),
     ("Adapter", 10, 6),
     ("SwapChain", 20, 18),
-    ("Device", 16, 64),
+    ("Device", 40, 40),
     ("Queue", 10, 6),
     ("Fence", 9, 0),
     ("Allocator", 6, 0),
-    ("CommandList", 11, 67),
+    ("CommandList", 15, 63),
     ("DescriptorHeap", 8, 0),
-    ("Resource", 8, 6),
+    ("Resource", 11, 3),
+    ("Heap", 6, 1),
+    ("RootSignature", 5, 0),
 ];

@@ -32,12 +32,21 @@
 
 pub mod caps;
 pub mod format;
+pub mod ir;
+pub mod layout;
+pub mod root;
 
 #[cfg(target_os = "macos")]
 pub mod d3d12;
 
-/// Makes the Metal backend answer `D3D12CreateDevice` and
-/// `CreateDXGIFactory1/2` for the whole process. True if it is installed
+// The Windows symbols the `windows` crate's COM support names (the process heap, COM's marshaler)
+// are the shim's: linked in wherever it builds, the tests on Linux included.
+#[cfg(all(unix, target_arch = "x86_64"))]
+use mac_loader_win32 as _;
+
+/// Makes the Metal backend answer `D3D12CreateDevice`,
+/// `CreateDXGIFactory1/2` and the root signature serializers for the whole
+/// process. True if it is installed
 /// (now or before); false off macOS, where there is no Metal.
 pub fn install() -> bool {
     #[cfg(target_os = "macos")]
@@ -46,6 +55,8 @@ pub fn install() -> bool {
             name: "Metal",
             create_device: d3d12::create_device,
             create_factory: d3d12::create_factory,
+            serialize_root_signature: root::serialize,
+            serialize_versioned_root_signature: root::serialize_versioned,
         });
         mac_loader_win32::graphics::backend() == Some("Metal")
     }

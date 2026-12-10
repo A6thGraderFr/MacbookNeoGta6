@@ -1,6 +1,8 @@
-//! The front door to the GPU: `D3D12CreateDevice`, `CreateDXGIFactory1` and
-//! `CreateDXGIFactory2`, which Mac-Loader's GPU layer, its shader
-//! translator and its HLE modules call through the `windows` crate.
+//! The front door to the GPU: `D3D12CreateDevice`, `CreateDXGIFactory1`,
+//! `CreateDXGIFactory2` and the root signature serializers
+//! (`D3D12SerializeRootSignature`, `D3D12SerializeVersionedRootSignature`),
+//! which Mac-Loader's GPU layer, its shader translator and its HLE modules
+//! call through the `windows` crate.
 //!
 //! The functions are defined here, in the crate every one of Mac-Loader's
 //! binaries links (tests included), so each crate's link finds them. What
@@ -20,12 +22,22 @@ pub type CreateDevice = unsafe fn(adapter: *mut c_void, level: i32, riid: *const
 /// `CreateDXGIFactory2(flags, riid, out)` (`CreateDXGIFactory1` passes no flags).
 pub type CreateFactory = unsafe fn(flags: u32, riid: *const c_void, out: *mut *mut c_void) -> i32;
 
+/// `D3D12SerializeRootSignature(desc, version, blob, error)`: `error` may be null.
+pub type SerializeRootSignature =
+    unsafe fn(desc: *const c_void, version: i32, blob: *mut *mut c_void, error: *mut *mut c_void) -> i32;
+
+/// `D3D12SerializeVersionedRootSignature(desc, blob, error)`: `error` may be null.
+pub type SerializeVersionedRootSignature =
+    unsafe fn(desc: *const c_void, blob: *mut *mut c_void, error: *mut *mut c_void) -> i32;
+
 /// What answers the front door.
 pub struct Backend {
     /// Its name, for the log.
     pub name: &'static str,
     pub create_device: CreateDevice,
     pub create_factory: CreateFactory,
+    pub serialize_root_signature: SerializeRootSignature,
+    pub serialize_versioned_root_signature: SerializeVersionedRootSignature,
 }
 
 static BACKEND: OnceLock<Backend> = OnceLock::new();
@@ -96,5 +108,38 @@ pub unsafe extern "C" fn CreateDXGIFactory2(flags: u32, riid: *const c_void, out
         // SAFETY: the caller's arguments, passed on.
         Some(b) => unsafe { (b.create_factory)(flags, riid, out) },
         None => none("CreateDXGIFactory2", &WARNED),
+    }
+}
+
+/// # Safety
+/// As `D3D12SerializeRootSignature`: `desc` a description, `blob` writable, `error` null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn D3D12SerializeRootSignature(
+    desc: *const c_void,
+    version: i32,
+    blob: *mut *mut c_void,
+    error: *mut *mut c_void,
+) -> i32 {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    match BACKEND.get() {
+        // SAFETY: the caller's arguments, passed on.
+        Some(b) => unsafe { (b.serialize_root_signature)(desc, version, blob, error) },
+        None => none("D3D12SerializeRootSignature", &WARNED),
+    }
+}
+
+/// # Safety
+/// As `D3D12SerializeVersionedRootSignature`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn D3D12SerializeVersionedRootSignature(
+    desc: *const c_void,
+    blob: *mut *mut c_void,
+    error: *mut *mut c_void,
+) -> i32 {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    match BACKEND.get() {
+        // SAFETY: the caller's arguments, passed on.
+        Some(b) => unsafe { (b.serialize_versioned_root_signature)(desc, blob, error) },
+        None => none("D3D12SerializeVersionedRootSignature", &WARNED),
     }
 }

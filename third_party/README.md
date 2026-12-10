@@ -10,7 +10,7 @@ folder).
 | crate | version | change |
 |---|---|---|
 | `windows` | 0.62.2 | `#![cfg(windows)]` removed from `src/lib.rs`, so its bindings exist off Windows; pruned to the features Mac-Loader's crates enable: the rest of `src/Windows` deleted (about 4 MB left of 114). `[features]` is upstream's whole list, so a feature Mac-Loader newly enables builds only once its folder is copied back |
-| `windows-core` | 0.62.2 | the items gated on `windows` (`BSTR`, `HSTRING` support, `Free`, the COM helpers Mac-Loader's bindings name) gated on `any(windows, unix)` |
+| `windows-core` | 0.62.2 | the items gated on `windows` (`BSTR`, `HSTRING` support, `Free`, the COM helpers Mac-Loader's bindings name) gated on `any(windows, unix)`; off Windows, `imp/marshaler.rs` answers `E_NOINTERFACE` (no marshaler) when `CoCreateFreeThreadedMarshaler` makes none, where upstream asserts. An `#[implement]` object asked for `IMarshal` goes there; the shim's stand-in makes no marshaler, so the assert would end the process |
 | `windows-strings` | 0.5.1 | likewise for `PCSTR`, `PCWSTR`, `HSTRING`, `BSTR`; `HSTRING::to_os_string` and `From<&OsStr>` written for Unix (UTF-16 through `String`) |
 | `windows-future` | 0.3.2 | `#![cfg(windows)]` added: `windows` always depends on it and it does not build for macOS; Mac-Loader uses none of it |
 

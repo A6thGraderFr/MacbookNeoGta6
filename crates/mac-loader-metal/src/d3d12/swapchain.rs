@@ -153,12 +153,11 @@ impl SwapChain {
             self.layer.setDisplaySyncEnabled(sync);
             chain.sync = sync;
         }
-        let back = chain.buffers[chain.index as usize].cast::<ID3D12Resource2>()?;
+        let back = chain.buffers[chain.index as usize].clone();
         chain.index = (chain.index + 1) % chain.desc.BufferCount;
         chain.presents = chain.presents.wrapping_add(1);
         drop(chain);
-        // SAFETY: every resource in the process is ours.
-        let Some(picture) = unsafe { AsImpl::<Resource>::as_impl(&back) }.texture.clone() else {
+        let Some(picture) = Resource::of(&back).and_then(Resource::texture).cloned() else {
             return Err(DXGI_ERROR_INVALID_CALL.into());
         };
         // Waits up to a second for a drawable (the layer has two or three); none means the window
@@ -319,7 +318,7 @@ fn buffers(
     if (desc.BufferUsage & DXGI_USAGE_UNORDERED_ACCESS).0 != 0 {
         flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     }
-    let resource = D3D12_RESOURCE_DESC {
+    let resource = D3D12_RESOURCE_DESC1 {
         Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
         Width: u64::from(desc.Width),
         Height: desc.Height,
@@ -332,7 +331,10 @@ fn buffers(
     };
     (0..desc.BufferCount)
         .map(|i| {
-            let buffer = Resource::texture_2d(device.clone(), gpu, resource)?;
+            // In the GPU's memory, and viewed in the other formats of their family (an sRGB render
+            // target of a plain back buffer), as DXGI's are.
+            let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+            let buffer = Resource::committed(device.clone(), gpu, &heap, D3D12_HEAP_FLAG_NONE, &resource, true)?;
             // SAFETY: a plain name for the texture.
             let _ = unsafe { buffer.SetName(&windows_core::HSTRING::from(format!("back buffer {i}"))) };
             Ok(buffer.into())

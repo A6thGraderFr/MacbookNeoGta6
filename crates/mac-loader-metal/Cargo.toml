@@ -21,12 +21,16 @@ windows = { workspace = true, features = [
 ] }
 windows-core.workspace = true
 
+# The Windows symbols the `windows` crate's COM support names (the heap, COM's marshaler), wherever
+# `mac-loader-win32` defines them: also on Linux, where the platform-independent parts are tested.
+[target.'cfg(all(unix, target_arch = "x86_64"))'.dependencies]
+mac-loader-win32.workspace = true
+
 # The objects over Metal: macOS only.
 [target.'cfg(target_os = "macos")'.dependencies]
-mac-loader-win32.workspace = true
 objc2 = "0.6"
 block2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSError", "NSObject"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSError", "NSObject", "NSRange"] }
 objc2-metal = { version = "0.3", default-features = false, features = [
     "std",
     "block2",
@@ -49,6 +53,9 @@ objc2-metal = { version = "0.3", default-features = false, features = [
     "MTLArgument",
     "MTLBlitCommandEncoder",
     "MTLBuffer",
+    "MTLHeap",
+    "MTLGPUAddress",
+    "MTLDepthStencil",
 ] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = [
     "std",

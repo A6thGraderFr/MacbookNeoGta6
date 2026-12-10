@@ -326,5 +326,69 @@ pub fn support(caps: &Caps, format: DXGI_FORMAT) -> (D3D12_FORMAT_SUPPORT1, D3D1
     (one, two)
 }
 
+/// How big a format's texels are: the bytes of one block of `width` by
+/// `height` texels (1 by 1 but for the block-compressed and packed formats).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Size {
+    pub bytes: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The size of `format`'s texels, for every DXGI format of 1 to 99 but
+/// `R1_UNORM` (whether Metal holds it or not: buffers have the
+/// three-channel ones).
+pub fn size(format: DXGI_FORMAT) -> Option<Size> {
+    let texel = |bytes| Some(Size { bytes, width: 1, height: 1 });
+    let block = |bytes| Some(Size { bytes, width: 4, height: 4 });
+    match format.0 {
+        1..=4 => texel(16),
+        5..=8 => texel(12),
+        9..=22 => texel(8),
+        23..=47 | 67 | 87..=93 => texel(4),
+        48..=59 | 85 | 86 => texel(2),
+        60..=65 => texel(1),
+        // R8G8_B8G8 and G8R8_G8B8: two texels in four bytes.
+        68 | 69 => Some(Size { bytes: 4, width: 2, height: 1 }),
+        70..=72 | 79..=81 => block(8),
+        73..=78 | 82..=84 | 94..=99 => block(16),
+        _ => None,
+    }
+}
+
+/// Copies of a depth and stencil resource go one plane at a time: depth in
+/// plane 0, four bytes a texel (also for 24-bit depth, padded), and stencil in
+/// plane 1, one byte. The format a footprint of `plane` names, and its size.
+pub fn plane(format: DXGI_FORMAT, plane: u32) -> Option<(DXGI_FORMAT, Size)> {
+    let one = |bytes| Size { bytes, width: 1, height: 1 };
+    match (get(format), plane) {
+        (Some(f), 0) if f.planes() == 2 => Some((DXGI_FORMAT(39), one(4))), // R32_TYPELESS
+        (Some(f), 1) if f.planes() == 2 => Some((DXGI_FORMAT(60), one(1))), // R8_TYPELESS
+        (_, 0) => size(format).map(|s| (format, s)),
+        _ => None,
+    }
+}
+
+/// The pixel format of a texture of `format` that is a depth buffer
+/// (`ALLOW_DEPTH_STENCIL`): the typeless and colour members of a depth
+/// family are held in its depth format, so the depth view and the shader's
+/// view are the same texture.
+pub fn depth(format: DXGI_FORMAT) -> Option<u64> {
+    match format.0 {
+        // R32G8X24_TYPELESS to X32_TYPELESS_G8X24_UINT, R24G8_TYPELESS to X24_TYPELESS_G8_UINT.
+        19..=22 | 44..=47 => Some(mtl::DEPTH32_FLOAT_STENCIL8),
+        // R32_TYPELESS, D32_FLOAT, R32_FLOAT.
+        39..=41 => Some(mtl::DEPTH32_FLOAT),
+        // R16_TYPELESS, D16_UNORM, R16_UNORM.
+        53 | 55 | 56 => Some(mtl::DEPTH16_UNORM),
+        _ => None,
+    }
+}
+
+/// Whether `metal` is a depth (or depth and stencil) pixel format.
+pub fn is_depth(metal: u64) -> bool {
+    matches!(metal, mtl::DEPTH16_UNORM | mtl::DEPTH32_FLOAT | mtl::DEPTH32_FLOAT_STENCIL8)
+}
+
 #[cfg(test)]
 mod tests;

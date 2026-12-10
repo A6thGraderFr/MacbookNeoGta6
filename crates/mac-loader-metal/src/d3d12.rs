@@ -16,8 +16,12 @@
 //! - [`Fence`] (`ID3D12Fence1`) over an `MTLSharedEvent`;
 //! - [`Allocator`] and [`CommandList`] (`ID3D12GraphicsCommandList7`), which
 //!   records and is played into a command buffer by the queue;
-//! - [`DescriptorHeap`], whose CPU handles are addresses of slots;
-//! - [`Resource`] (`ID3D12Resource2`) over an `MTLTexture`;
+//! - [`DescriptorHeap`], whose handles are addresses of slots, and which
+//!   keeps the shaders' entries of a shader-visible heap in an `MTLBuffer`;
+//! - [`Resource`] (`ID3D12Resource2`) over an `MTLBuffer` or an
+//!   `MTLTexture`, committed or placed in a [`Heap`] (`ID3D12Heap1`) over an
+//!   `MTLHeap`;
+//! - [`RootSignature`] (`ID3D12RootSignature`), the parsed blob;
 //! - [`SwapChain`] (`IDXGISwapChain4`) over the window's `CAMetalLayer`.
 //!
 //! Every D3D12 and DXGI object in the process is one of these, so an
@@ -34,20 +38,24 @@ use windows::Win32::Graphics::Dxgi::DXGI_ERROR_UNSUPPORTED;
 use windows_core::{GUID, Interface, Result};
 
 mod adapter;
+mod copy;
 mod descriptors;
 mod device;
 mod factory;
 mod fence;
+mod heap;
 mod list;
 pub(crate) mod metal;
 mod queue;
 mod resource;
+mod signature;
 mod stubs;
 mod swapchain;
 
 #[allow(unused_imports)]
 use self::{
-    adapter::*, descriptors::*, device::*, factory::*, fence::*, list::*, queue::*, resource::*, swapchain::*,
+    adapter::*, descriptors::*, device::*, factory::*, fence::*, heap::*, list::*, queue::*, resource::*, signature::*,
+    swapchain::*,
 };
 
 pub use self::metal::gpu;

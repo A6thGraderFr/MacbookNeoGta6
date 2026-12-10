@@ -42,9 +42,10 @@ OBJECTS = [
     ("DescriptorHeap", ["ID3D12Object", "ID3D12DeviceChild", "ID3D12Pageable", "ID3D12DescriptorHeap"]),
     ("Resource", ["ID3D12Object", "ID3D12DeviceChild", "ID3D12Pageable", "ID3D12Resource", "ID3D12Resource1",
                   "ID3D12Resource2"]),
+    ("Heap", ["ID3D12Object", "ID3D12DeviceChild", "ID3D12Pageable", "ID3D12Heap", "ID3D12Heap1"]),
+    ("RootSignature", ["ID3D12Object", "ID3D12DeviceChild", "ID3D12RootSignature"]),
 ]
-# Still to come: ("Heap", [..., "ID3D12Heap", "ID3D12Heap1"]) with M3's placed resources, and ("Output",
-# ["IDXGIObject", "IDXGIOutput", ..., "IDXGIOutput6"]) with the screen's modes and HDR.
+# Still to come: ("Output", ["IDXGIObject", "IDXGIOutput", ..., "IDXGIOutput6"]) with the screen's modes and HDR.
 
 # What a method no object defines answers, by interface and name, where the plain failure would be wrong: names and
 # private data are accepted and dropped (the GPU layer names everything it makes), and every child gives its device.
