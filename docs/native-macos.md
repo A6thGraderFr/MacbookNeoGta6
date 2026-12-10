@@ -12,10 +12,13 @@ arguments from the C convention to Windows', 63 stand-ins that return each funct
 and 38 written for macOS (`ReadProcessMemory` over `mach_vm_read_overwrite`, the keyboard, and
 the game window over AppKit with a `CAMetalLayer`). `mac-loader run` maps a program and binds
 every import with no Wine, on Linux and on an Apple silicon Mac (CI, `c9f9c7d`: linked as a
-Mach-O x86-64 executable, run under Rosetta); all 432 tests of the workspace pass in the native
-build on Linux. There is no picture yet: Mac-Loader is writing the Metal backend (Direct3D 12
-and DXGI over Metal, under the GPU layer), and its first step, the game window, is done; until
-the device lands, Direct3D 12 and DXGI are stand-ins. How it works and what was checked:
+Mach-O x86-64 executable, run under Rosetta); all 445 tests of the workspace pass in the native
+build on Linux. There is no game picture yet: Mac-Loader is writing the Metal backend
+(Direct3D 12 and DXGI over Metal, under the GPU layer, `crates/mac-loader-metal`). Its first
+step, the game window, is done. Its second, the device and the screen (a device, queues,
+fences and a swap chain over the window, up to a frame cleared and shown), is written and
+installed at start-up on a Mac; the Mac CI job runs it first. Buffers, textures and shaders
+come next. How it works and what was checked:
 `HANDOFF.md`, "This round: Mac-Loader itself, as a macOS program", "The game window on macOS"
 and "The Metal backend: the plan".
 

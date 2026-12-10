@@ -4,8 +4,10 @@
 > on `main`. This file is for picking up where the work left off: what exists, what was checked,
 > what surprised us on the way, and what to do next. **The game has not run on a Mac yet.**
 > Mac-Loader now builds as a macOS program, loads Windows programs and binds every import with
-> no Wine, and it has done so **on an Apple silicon Mac** (CI, `c9f9c7d`). **Mac-Loader now writes its own Metal backend**, and its first piece, the game
-> window over AppKit with a Metal layer, is in.
+> no Wine, and it has done so **on an Apple silicon Mac** (CI, `c9f9c7d`). **Mac-Loader now writes its own Metal backend**. Its first piece, the game
+> window over AppKit with a Metal layer, is in. So is the second, **the device and the screen
+> (M2)**: Direct3D 12 and DXGI made of Metal, up to a frame cleared to a colour and shown. M2
+> is written and builds for macOS; the Mac CI job is what will first see it draw.
 
 **Contents:** [Read this first](#-read-this-first-10-december-2026) ·
 [Where everything stands](#-where-everything-stands) ·
@@ -70,12 +72,13 @@ goes on through the title's start-up:
 - the search for the game's own functions to hook.
 
 There it stops, as it should for a program that is not the game:
-`no table of the pieces' functions for this build`. **No picture yet:** `D3D12CreateDevice`
-answers `E_NOTIMPL` until the Metal backend's device lands (milestone M2 of
-[the plan](#-the-metal-backend-the-plan)). There is no GPU-less fallback: the owner asked for
-none.
+`no table of the pieces' functions for this build`. **No game picture yet.** Since M2,
+`D3D12CreateDevice` answers a Metal device, and DXGI a factory, an adapter and a swap chain
+over the game window. The game's frame also needs buffers, textures and shaders (M3 and M4 of
+[the plan](#-the-metal-backend-the-plan)), and those methods still answer `E_NOTIMPL`. There is
+no GPU-less fallback: the owner asked for none.
 
-**How sure we are.** All **419 tests of the workspace pass** in the native build on Linux, which
+**How sure we are.** All **445 tests of the workspace pass** in the native build on Linux, which
 runs the same native code (`--cfg mac_loader_native`). The Linux build runs `--help`, `inspect`
 and `run hello.exe` correctly. `cargo check` for `x86_64-apple-darwin` passes for the program,
 the shim and the runtime, and all their tests. **And on a Mac: it works.** The Native port run of `c9f9c7d` passed both jobs. On the Apple
@@ -94,7 +97,39 @@ The commits: `204b396` (the loader as a native macOS program, before the rename)
 (the rename, Mac only, the faster shim). Both are on `main` and on
 `claude/intelligent-goodall-9g1pou`.
 
-> 🆕 **Latest: the right core for each job, the Mac defaults on at last, and M2 started.**
+> 🆕 **Latest: the Metal backend's M2, the device and the screen (`0b11880`).**
+>
+> The goal of M2 was "a frame cleared to a colour and shown". Everything that takes is written,
+> in `crates/mac-loader-metal` (about 4,200 lines of Rust), and `mac-loader` installs it at
+> start-up on a Mac. See [M2 in plain words](#m2-in-plain-words-the-device-and-the-screen).
+>
+> - 🖥️ **The device.** `D3D12CreateDevice` gives an `ID3D12Device` (up to `ID3D12Device14`)
+>   over `MTLCreateSystemDefaultDevice`, one per process, as Windows does. `CheckFeatureSupport`
+>   answers what the A18 Pro can do: feature level 12_0, shader model 6.6, binding tier 3,
+>   waves of 32, enhanced barriers. It also answers what the GPU layer asks at its start, and
+>   every format's support, from a table of 92 DXGI formats (all of 1 to 99 that a Mac can hold)
+>   with their Metal pixel formats.
+> - 🚦 **Queues and fences.** A queue is an `MTLCommandQueue`. A fence is an `MTLSharedEvent`:
+>   the CPU and the GPU both signal and wait on it, and `SetEventOnCompletion` sets a Windows
+>   event (or blocks, with no event) from Metal's listener.
+> - 🔌 **DXGI.** A factory, the one adapter (the GPU's name, Apple's vendor id `0x106B`, its
+>   working-set size as the video memory and the budget) and a **swap chain over the game
+>   window's `CAMetalLayer`**. `Present` draws the back buffer into the layer's next drawable
+>   with a small full-screen pass and shows it. `ResizeBuffers`, frame latency and the colour
+>   space are there too.
+> - 🎨 **A frame.** Render target views in an RTV heap, a command allocator, and a command list
+>   that records `ClearRenderTargetView` and runs it on the queue as a Metal render pass.
+> - 🧰 **Every other method is there too, as a stub.** `gen/stubs.py` writes each one
+>   (113 written by hand, 179 stubs answering `E_NOTIMPL`). A stub logs its name the first time
+>   it is called, so a run of the GPU layer lists what M3 must write.
+> - 🧪 **A new example, `clear`**, does what the GPU layer does: device, queue, factory, swap
+>   chain for the window, views, then each frame a clear in a cycling colour, `Present` and a
+>   fence, for two seconds, with one resize half way. The Mac CI job runs it and the backend's
+>   tests (both allowed to fail until seen on the runner's GPU).
+> - **445 tests** pass across the workspace (11 new: the feature answers and the format
+>   table). Eight more run on the Mac only, six of them on its GPU.
+
+> **Before that: the right core for each job, the Mac defaults on at last, and M2 started.**
 >
 > - 🧠 **The right core for each job (optimization 5).** A MacBook Neo has two performance
 >   cores and four efficiency cores. The pipeline workers now pick theirs:
@@ -195,7 +230,7 @@ The commits: `204b396` (the loader as a native macOS program, before the rename)
 
 | Road | What works | Ran on a Mac? | Next |
 |---|---|---|---|
-| 🦀 **Native** (`crates/mac-loader-native` + `mac-loader-win32`) | The whole program builds for macOS; Windows memory, executables and DLLs, threads, timers, the thread pool, completion ports, exceptions, the C runtime, kernel32; `hello.exe`, `winapi.exe` and `everything.exe` (with three DLLs) run start to finish; `mac-loader run` loads and binds them | ✅ The runtime under Rosetta (CI): 87 of 87 tests at `3e1e9bf`, 90 of 91 at `11a5a6b` (the miss was the test's own expectation, fixed in `c50fb30`), 92 + 5 of 92 + 5 at `c9f9c7d`. ✅ **The whole program at `c9f9c7d`**: linked as a Mach-O x86-64 executable; `--help`, `inspect` and `run hello.exe` under Rosetta as on Linux | The Metal backend, written here now: ✅ M1, the window; next M2, the device and the swap chain ([the plan](#-the-metal-backend-the-plan)). Then input and fonts |
+| 🦀 **Native** (`crates/mac-loader-native` + `mac-loader-win32`) | The whole program builds for macOS; Windows memory, executables and DLLs, threads, timers, the thread pool, completion ports, exceptions, the C runtime, kernel32; `hello.exe`, `winapi.exe` and `everything.exe` (with three DLLs) run start to finish; `mac-loader run` loads and binds them | ✅ The runtime under Rosetta (CI): 87 of 87 tests at `3e1e9bf`, 90 of 91 at `11a5a6b` (the miss was the test's own expectation, fixed in `c50fb30`), 92 + 5 of 92 + 5 at `c9f9c7d`. ✅ **The whole program at `c9f9c7d`**: linked as a Mach-O x86-64 executable; `--help`, `inspect` and `run hello.exe` under Rosetta as on Linux | The Metal backend, written here now: ✅ M1, the window; ✅ M2, the device and the screen (written; the Mac job will show it draw); next M3, memory ([the plan](#-the-metal-backend-the-plan)). Then input and fonts |
 | 🍷 **Wine** (the Mac kit) | Retired this round. The code it added stays (much of its memory work helps the native build too); the workflow that built the Windows program and packed the kit is deleted | ❌ Never | Nothing: see [the Wine road](#-the-wine-road-in-plain-words) for its history |
 | 🪟 **Windows** | No longer a target. The Windows code paths are still in the source (`cfg(windows)`), but nothing builds or tests them | n/a | Nothing |
 
@@ -562,9 +597,11 @@ The owner's words: "I wanna Mac only no windows shot and speed up". So:
   2. `hello.exe`, `winapi.exe` and `everything.exe` through the `run` example;
   3. the shim's tests;
   4. the build of `mac-loader` with `--cfg mac_loader_native` (in `target/native`);
-  5. **`cargo test --workspace`**, all 419 tests;
+  5. **`cargo test --workspace`**, all 445 tests (the Metal backend's feature answers and
+     format table among them);
   6. `mac-loader --help`, `inspect` and `run hello.exe` with `MAC_LOADER_SHADER_REPLACE`
-     pointing at an empty folder.
+     pointing at an empty folder;
+  7. `run --execute hello.exe`, which must log the cushion below 4 GiB.
 - **macOS (Apple silicon, Rosetta):**
   1. install Rosetta;
   2. the runtime's tests, with one thread and then many;
@@ -572,13 +609,25 @@ The owner's words: "I wanna Mac only no windows shot and speed up". So:
   4. the shim's tests on `x86_64-apple-darwin`;
   5. `cargo build --release -p mac-loader --target x86_64-apple-darwin`;
   6. the same three commands;
-  7. upload of **`mac-loader-macos-native`**.
+  7. upload of **`mac-loader-macos-native`**;
+  8. the low memory: a one-page `__PAGEZERO` (`otool`), and `run --execute` must log the
+     cushion;
+  9. the game window (`--example window`);
+  10. **the Metal backend's tests** (`cargo test -p mac-loader-metal`), on the runner's GPU;
+  11. **a frame cleared and shown** (`--example clear`).
+
+  Steps 9 to 11 may fail without failing the job until they have been seen to work on the
+  runner. GitHub's Apple silicon runners are virtual machines whose GPU is a paravirtual one,
+  so a Metal failure there needs a look at the log before it is taken as a bug.
 
 ## ✅ What was checked, and what was not
 
 | Check | How | Result |
 |---|---|---|
-| The whole workspace's tests, native build | `RUSTFLAGS="--cfg mac_loader_native" cargo test --workspace` on Linux x86-64 | ✅ **419 passed, 0 failed** (after the fixes below) |
+| The whole workspace's tests, native build | `RUSTFLAGS="--cfg mac_loader_native" cargo test --workspace` on Linux x86-64 | ✅ **445 passed, 0 failed** (after the fixes below; 419 at the rename) |
+| The Metal backend, off the Mac | `cargo test -p mac-loader-metal` on Linux | ✅ 11 of 11: the feature answers (6) and the format table (5) |
+| The Metal backend, type-checked and linted for the Mac | `CC_x86_64_apple_darwin=clang cargo clippy --target x86_64-apple-darwin -p mac-loader-metal --all-targets`; `cargo check` of `mac-loader`, the shim and the backend, all targets | ✅ Clean (only the known `strlen` warning of `windows-strings`) |
+| **The Metal backend on a Mac** | The Mac job's new steps: the backend's 8 Mac-only tests (a clear read back from the GPU among them) and `--example clear` | ⏳ Not run yet: they run on the next Native port run (on `main`, or started by hand) |
 | The runtime | `cargo test -p mac-loader-native` | ✅ 91 library + 5 program tests |
 | The shim | `cargo test -p mac-loader-win32` | ✅ 4 of 4 |
 | The program, natively | `--help`, `inspect`, `run hello.exe`, `run --execute hello.exe` | ✅ As shown above |
@@ -630,6 +679,17 @@ Tests that failed along the way, and their fixes:
 - **The game window, used by a person.** The CI example makes the window and checks that its
   messages reach its procedure. The keys, the mouse, full screen, the Dock and the close
   button want a person at a Mac.
+- **The Metal backend, on any Mac.** M2 builds for macOS and its platform-independent parts
+  are tested, but no Metal call of it has run yet: the GPU tests and the `clear` example run
+  first in the Mac CI job. Worth a look there:
+  - whether `nextDrawable` gives drawables to a window on the runner's desktop (no drawable
+    means `Present` drops the frame and counts it; the example then fails with "no frame was
+    shown");
+  - the `MTLSharedEvent` listener's thread, which sets Windows events;
+  - the colour read back from the cleared texture (`a_clear_reaches_the_texture`).
+- **The GPU layer on the backend.** `host.rs`'s start-up has not been run against it. It should
+  get through the device, its feature questions and the swap chain, then stop at the first
+  method M3 writes. The stubs' log (`mac-loader-metal: <method> is not written yet`) names it.
 
 ## 🎨 The Metal backend: the plan
 
@@ -657,7 +717,7 @@ It fits because of three things the native port already has:
 | | What | Status |
 |---|---|---|
 | **M1** | **The game window.** `NSWindow` with a `CAMetalLayer`, AppKit's loop on the main thread, the Mac's events as Windows messages, the message queues ([the game window](#-the-game-window-on-macos)) | ✅ Done |
-| **M2** | **The device and the screen.** 🚧 *Under way: the front door is in the shim (`graphics.rs`) and the interface generator in `mac-loader-metal`.* `D3D12CreateDevice` over `MTLCreateSystemDefaultDevice`; the command queue (`MTLCommandQueue`) and fences (`MTLSharedEvent`); `CheckFeatureSupport` answered for the A18 Pro; the DXGI factory and adapter (the GPU's name, its unified memory as the budget); a swap chain over the window's layer (`mac_loader_win32::window::metal_layer`). The goal: a frame cleared to a colour and shown | Under way |
+| **M2** | **The device and the screen.** `D3D12CreateDevice` over `MTLCreateSystemDefaultDevice`; the command queue (`MTLCommandQueue`) and fences (`MTLSharedEvent`); `CheckFeatureSupport` answered for the A18 Pro; the DXGI factory and adapter (the GPU's name, its unified memory as the budget); a swap chain over the window's layer (`mac_loader_win32::window::metal_layer`); render target views, a command list that clears, `Present`. The goal: a frame cleared to a colour and shown ([M2 in plain words](#m2-in-plain-words-the-device-and-the-screen)) | ✅ Written; ⏳ to be seen on a Mac (CI: tests and `--example clear`) |
 | **M3** | **Memory.** Committed and placed resources over `MTLBuffer`, `MTLTexture` and `MTLHeap`; upload and readback through unified memory; descriptor heaps as Metal argument buffers; root signatures | |
 | **M4** | **Shaders.** `mac-loader-shader` already emits DXIL. Apple's Metal Shader Converter turns DXIL into Metal IR (a `metallib`), and its runtime header gives the root-signature layout it expects. Pipeline state objects over `MTLRenderPipelineState` and `MTLComputePipelineState` | |
 | **M5** | **Command lists.** Draws, dispatches, copies, clears, resource barriers (Metal's fences and memory barriers), queries | |
@@ -667,13 +727,44 @@ It fits because of three things the native port already has:
 
 | Place | What happens today |
 |---|---|
-| `mac-loader-gpu/src/host.rs` | `D3D12CreateDevice` → the stand-in's `E_NOTIMPL`. This is the front door M2 opens: a Metal device behind the same `ID3D12Device` interface. |
-| `CreateDXGIFactory1/2` | `E_NOTIMPL`: no adapters, no swap chain. M2 gives them a body; the window's `CAMetalLayer` is ready for the swap chain (M1). |
+| `mac-loader-gpu/src/host.rs` | `D3D12CreateDevice` → the shim's front door (`graphics.rs`) → the Metal backend, which `mac-loader` installs at start-up on a Mac: a Metal device behind the same `ID3D12Device` interface. Elsewhere (the Linux native build) no backend is installed and it answers `E_NOTIMPL` as before. |
+| `CreateDXGIFactory1/2` | The backend's factory: one adapter, and swap chains over the window's `CAMetalLayer`. |
+| Everything M3 to M6 adds (resources, heaps, root signatures, pipelines, draws, copies, queries) | Generated stubs: `E_NOTIMPL`, a null or a zero, and a log line the first time each is called. |
 | `D3D12SerializeRootSignature`, `…Versioned…`, `D3DCompile` | `E_NOTIMPL`. |
 | `mac-loader-shader` | Builds for macOS and emits DXIL. Apple's Metal Shader Converter turns DXIL into Metal IR, so the translator can stay. |
 | `mac_loader_d3d12ma_*` | "No allocator": committed resources only. |
 | `target/shader-replace/` | Empty on macOS (no `dxc`); point `MAC_LOADER_SHADER_REPLACE` at an empty folder. |
 | `safecopy.rs`, `mapped.rs` | Already portable: fault-safe copies in portable assembly, mapped files over `mmap`/`msync`. |
+
+### M2 in plain words: the device and the screen
+
+Everything is in `crates/mac-loader-metal`. On a Mac, `mac-loader`'s `main` calls
+`mac_loader_metal::install()` right after logging starts. That hands the shim's front door
+(`mac_loader_win32::graphics`) two functions: `create_device` and `create_factory`. From then on
+the GPU layer's `D3D12CreateDevice` and `CreateDXGIFactory2` reach Rust objects over Metal.
+
+| File | What it is |
+|---|---|
+| `src/caps.rs` (any platform) | **What the GPU can do**, as `CheckFeatureSupport` answers it: `OPTIONS` to `OPTIONS21`, the architecture (unified memory, cache-coherent), feature levels (up to 12_0), shader models (up to 6.6), root signature 1.1, format support and multisampling, and DXGI's tearing. Answers are chosen for the A18 Pro: binding tier 3, heap tier 2, waves of 32, 64-bit integers, **enhanced barriers on** (the GPU layer will not start without them). Mesh shaders, ray tracing and depth bounds are said to be missing until M6 writes them. A question it does not know gets `E_INVALIDARG`, as from a driver that does not know it |
+| `src/format.rs` (any platform) | **The formats**: 92 DXGI formats with their `MTLPixelFormat` and what each can do (read, render, blend, store, multisample, depth, stencil, block-compressed, show). `D24_UNORM_S8_UINT` is held as `Depth32Float_Stencil8`, because Apple GPUs have no 24-bit depth. The swap chain shows any format a layer takes (BGRA8, its sRGB form, RGB10A2, RGBA16F); for the others it converts in `Present` |
+| `src/d3d12.rs`, `d3d12/metal.rs` | The entry points, the one device per process (as Windows gives the same device to a second call on the same adapter), the Metal device itself (`MTLCreateSystemDefaultDevice`, which needs CoreGraphics linked), and the stubs' log |
+| `d3d12/factory.rs`, `adapter.rs` | `IDXGIFactory6` and `IDXGIAdapter4`. One adapter: the GPU's name, vendor `0x106B` (Apple), a LUID from Metal's registry id, and the GPU's recommended working set as both the dedicated video memory and the local budget (`QueryVideoMemoryInfo`). `EnumOutputs` says there is no output yet, which the GPU layer's HDR check takes as "no HDR" |
+| `d3d12/device.rs` | `ID3D12Device` up to `ID3D12Device14`: the node count, the LUID, `CheckFeatureSupport`, and the M2 objects: queues, allocators, command lists, fences, descriptor heaps and render target views |
+| `d3d12/queue.rs`, `fence.rs` | A queue is an `MTLCommandQueue`; `ExecuteCommandLists` encodes every list into one command buffer and commits it. A fence is an `MTLSharedEvent`: `Signal` from the CPU sets its value, from the queue it is encoded. `Wait` on the queue is kept and encoded at the start of the queue's next command buffer. `SetEventOnCompletion` sets the Windows event at once if the value is reached, or later from Metal's listener; with no event it blocks |
+| `d3d12/descriptors.rs` | Descriptor heaps as arrays of slots. A CPU handle is a slot's address, and the increment is a slot's size, so the GPU layer's handle arithmetic works as written. A render target view holds the texture (a view of it when the format differs), its mip level and slice |
+| `d3d12/resource.rs` | `ID3D12Resource2`, so far only the swap chain's back buffers: a private Metal texture that can be rendered to and read |
+| `d3d12/list.rs` | `ID3D12CommandAllocator` and `ID3D12GraphicsCommandList7`. A list records commands in Rust and the queue encodes them. So far it records one, `ClearRenderTargetView`, which becomes a render pass that loads with the colour and stores. Barriers (`ResourceBarrier`, `Barrier`) do nothing: Metal tracks hazards itself for these resources |
+| `d3d12/swapchain.rs` | `IDXGISwapChain4` over the window's `CAMetalLayer`. The back buffers are textures of the format asked for. `Present` takes the layer's next drawable, draws the back buffer into it with a full-screen triangle (a small Metal shader compiled once per format), and presents it on the swap chain's queue. The sync interval turns the layer's display sync on and off. Also `ResizeBuffers`, the frame latency (two or three drawables), and the sRGB colour space. Full screen is the window's own (macOS' full screen) |
+| `d3d12/stubs.rs` (generated) | Every other method of every interface the objects implement: 179 of them, each answering as the API does when it fails and logging its name once |
+| `d3d12/tests.rs` (Mac only) | One device per process, the adapter, fences from the CPU and the GPU (with a queue's `Wait`), lists, a clear read back from the GPU, the `Present` shader for each layer format |
+| `examples/clear.rs` | The goal, seen: a window, then device, queue, factory, swap chain, views, and per frame a clear in a cycling colour, `Present` and a fence for two seconds (`MAC_LOADER_CLEAR_SECONDS`), resized once half way. It prints the frames shown and dropped |
+
+**To write a method** (M3 onwards): add it to the object's own `impl` block (as
+`pub(crate) fn`, with the trait's signature; `this: &Object_Impl` as the first argument if it
+needs the COM object), then run `python3 crates/mac-loader-metal/gen/stubs.py`. The generator
+calls the object's own method wherever one has the trait method's name. To add an object, list
+it with its interfaces in the script's `OBJECTS`. To find what to write next, run the GPU layer
+and read the `is not written yet` lines in the log.
 
 **To give a stand-in a body:**
 1. Delete it from `stand_ins!` in `crates/mac-loader-win32/src/lib.rs`.
@@ -879,6 +970,45 @@ refused at load with the list of names, so nothing fails quietly at run time.
 
 Rebuilding Windows one function at a time means meeting every odd corner of two operating
 systems. These are the ones worth remembering, grouped by where they came from.
+
+### 🎨 Writing Direct3D 12 over Metal (M2)
+
+- **The COM objects need no glue.** windows-core's `#[implement]` builds the vtables on macOS
+  as on Windows, and the vtables use `extern "system"`, the C convention there. A call such as
+  `device.CreateFence(…)` in the GPU layer therefore lands straight in a Rust method, with no
+  thunk or conversion.
+- **Getting the object back.** The queue is handed lists as `ID3D12CommandList`. The macro
+  gives `AsImpl` (interface to Rust object) only for the interface named in `#[implement]`, so
+  the code first casts to the most-derived one (`ID3D12GraphicsCommandList7`, `ID3D12Resource2`,
+  `ID3D12Fence1`) and then takes the object. Every object in the process is ours, which is what
+  makes that sound.
+- **Two hundred methods, a dozen written.** The device's chain alone is fifteen traits. The
+  generator writes a stub for each method and calls the object's own method where there is
+  one, so a milestone touches only the methods it needs. It met one surprise: the bindings
+  write an interface with no methods of its own on one line
+  (`pub trait ID3D12Pageable_Impl: ID3D12DeviceChild_Impl {}`), and the script missed those
+  until it learned to read them.
+- **A layer shows only a few formats.** A `CAMetalLayer` takes BGRA8 (and its sRGB form),
+  RGB10A2 and RGBA16F, not the RGBA8 the GPU layer asks for. So the back buffers are ordinary
+  textures of the format asked for, and `Present` draws one into the drawable with a
+  full-screen triangle. That also lets the GPU layer keep its back buffers as long as it likes,
+  while a drawable must go back to the layer quickly.
+- **No 24-bit depth on Apple GPUs.** `D24_UNORM_S8_UINT` becomes `Depth32Float_Stencil8`: more
+  precise, never less.
+- **`MTLCreateSystemDefaultDevice` needs CoreGraphics.** In a program that does not link it,
+  the call can return no device at all. The backend links it explicitly.
+- **Barriers come free, for now.** Metal tracks hazards itself for resources made the ordinary
+  way, so `ResourceBarrier` and the enhanced `Barrier` do nothing in M2. Placed resources in
+  M3's heaps are untracked, and there the barriers become Metal fences and memory barriers.
+- **A queue's `Wait` lasts for all later work.** In Metal a command buffer waits on a shared
+  event. D3D12's `Wait` holds back everything submitted after it, so the queue keeps the wait
+  and encodes it at the start of its next command buffer. A wait that is already met is
+  dropped.
+- **A fence sets the loader's own events.** The GPU layer passes events from `CreateEventW`,
+  which the shim forwards to `mac-loader-native`. The backend calls `SetEvent` through the same
+  shim, so Metal's listener thread sets the very event the GPU layer waits on. With a null
+  handle, `SetEventOnCompletion` blocks until the value is reached, as D3D12 documents; the
+  example uses that form.
 
 ### 🖥️ Putting the loader itself on macOS (this round)
 
@@ -1097,11 +1227,22 @@ systems. These are the ones worth remembering, grouped by where they came from.
 
 **The picture (Mac-Loader's part now: [the plan](#-the-metal-backend-the-plan)):**
 
-4. **The Metal backend, M2: the device and the screen.** `D3D12CreateDevice` and
-   `CreateDXGIFactory2` with bodies over Metal, a command queue and a fence, and a swap chain
-   over the window's `CAMetalLayer`, up to a cleared frame on the screen. Then M3 to M6. The
-   shader translator already builds for macOS and emits DXIL for Apple's Metal Shader
-   Converter.
+4. **The Metal backend.** ✅ M2 (the device and the screen) is written. Next:
+   - **See M2 on the Mac.** The Native port workflow's Mac job runs the backend's tests and
+     `--example clear` (start it by hand on a work branch). If `clear` says "no frame was
+     shown", the runner's desktop gave the layer no drawable: try it on a real Mac with
+     `cargo run -p mac-loader-metal --target x86_64-apple-darwin --example clear` before
+     changing code. If `a_clear_reaches_the_texture` reads the wrong colour, look at the
+     render pass in `list.rs` first.
+   - **M3, memory.** `CreateCommittedResource`, `CreatePlacedResource` and `CreateHeap` over
+     `MTLBuffer`, `MTLTexture` and `MTLHeap`; `Map` through unified memory;
+     `GetGPUVirtualAddress` from `MTLBuffer.gpuAddress`; CBV, SRV, UAV and sampler descriptors;
+     root signatures (and the shim's `D3D12SerializeRootSignature` stand-ins); copies. Run the
+     GPU layer against the backend (any `run --execute` of the game) and write the methods its
+     `is not written yet` lines name, in that order. Add `Heap` to the generator's `OBJECTS`
+     (it was left out until M3).
+   - Then M4 to M6. The shader translator already builds for macOS and emits DXIL for Apple's
+     Metal Shader Converter.
 5. ✅ **A window: done (M1).** See [the game window](#-the-game-window-on-macos). Left for
    it: the title's own window calls (`census` the game, then give them `extern "win64"`
    entries in `mac-loader-hle` that call the shim's window module), and window placement for
@@ -1181,6 +1322,46 @@ systems. These are the ones worth remembering, grouped by where they came from.
 
 Everything below is the working record, section by section, kept for the details: file names,
 the reasoning behind each change, what was checked and how. The newest section is the first.
+
+## Done (the Metal backend, M2: the device and the screen, `0b11880`)
+- `crates/mac-loader-metal` (was docs and the generator only): `Cargo.toml` now uses
+  `windows` and `windows-core` everywhere, and on macOS `mac-loader-win32`, `objc2` 0.6,
+  `block2` 0.6, `objc2-foundation`, `objc2-core-foundation`, `objc2-metal` and
+  `objc2-quartz-core` 0.3.
+- `src/lib.rs`: `install()` gives the shim's front door (`graphics::install`) the backend
+  (`Backend { name: "Metal", create_device, create_factory }`); false off the Mac.
+- `src/caps.rs` (any platform, 6 tests): `Caps` (name, registry id, unified memory, working
+  set, Apple family, BC, ray tracing), `check` for `CheckFeatureSupport` (`OPTIONS` to
+  `OPTIONS21`, `ARCHITECTURE`/`1`, `FEATURE_LEVELS`, `FORMAT_SUPPORT`,
+  `MULTISAMPLE_QUALITY_LEVELS`, `FORMAT_INFO`, `GPU_VIRTUAL_ADDRESS_SUPPORT`, `SHADER_MODEL`,
+  `ROOT_SIGNATURE`, `SHADER_CACHE`, `COMMAND_QUEUE_PRIORITY`; anything else, a wrong size or a
+  null is `E_INVALIDARG`), `multisample`, and `check_dxgi` (tearing allowed).
+  `RelaxedFormatCasting`, `PSSpecifiedStencilRef`, `VPAndRTArrayIndex` and
+  `TextureCopyBetweenDimensions` are false on purpose until a milestone writes them.
+- `src/format.rs` (any platform, 5 tests + 1 on the Mac against `objc2-metal`'s numbers): the
+  table of 92 formats (DXGI number, `MTLPixelFormat` number, what it can do), sorted for a
+  binary search; `typeless`, `layer` (what the layer shows) and `support` (`SUPPORT1`/`2`:
+  `R32G32B32` buffers and vertices only, `R16_UINT`/`R32_UINT` index buffers, BC only where the
+  GPU has it).
+- `src/d3d12.rs` and `src/d3d12/` (macOS only): `metal.rs` (the GPU, its caps, the shared
+  event listener, labels; links CoreGraphics), `factory.rs`, `adapter.rs`, `device.rs`,
+  `queue.rs`, `fence.rs`, `descriptors.rs`, `resource.rs`, `list.rs`, `swapchain.rs`, and the
+  generated `stubs.rs`: 113 methods written, 179 stubs (Factory 15/12, Adapter 10/6,
+  SwapChain 20/18, Device 16/64, Queue 10/6, Fence 9/0, Allocator 6/0, CommandList 11/67,
+  DescriptorHeap 8/0, Resource 8/6). `create_device` refuses a level above 12_0 and a Mac with
+  no GPU (`DXGI_ERROR_UNSUPPORTED`), and answers `S_FALSE` for a null out pointer, as D3D12
+  does. `presents()` counts frames shown and dropped.
+- `src/d3d12/tests.rs` (7 tests, Mac only, each passing with a note where Metal finds no GPU).
+- `gen/stubs.py`: reads one-line empty traits; `Output` and `Heap` are left out until they are
+  written (HDR outputs, M3's heaps).
+- `examples/clear.rs` (new). `apps/mac-loader`: depends on `mac-loader-metal` off Windows and
+  installs it after logging starts (an error is logged if that fails on a Mac).
+- `.github/workflows/native.yml`: the Mac job runs `cargo test -p mac-loader-metal` and the
+  `clear` example (both allowed to fail until seen).
+- **Tests:** 445 of 445 across the workspace in the native build on Linux (11 new); clippy
+  clean for the backend (all targets) on `x86_64-apple-darwin`; `cargo check` of `mac-loader`,
+  the shim and the backend for `x86_64-apple-darwin`, all targets, with no new warnings. No
+  Metal call has run yet: that is the Mac job's.
 
 ## Done (the Metal backend, M1: the game window over AppKit)
 - The owner handed the GPU part to Mac-Loader: the Metal backend and the game window are
