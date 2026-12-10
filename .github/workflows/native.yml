@@ -1,11 +1,12 @@
 name: Native port
 
-# Tests crates/larp-native, the Windows platform rebuilt over POSIX for
+# Mac-Loader is a macOS program (no Windows build). This workflow tests
+# crates/mac-loader-native, the Windows platform rebuilt over POSIX for
 # running the title with no Wine (docs/native-macos.md): on Linux x86-64,
 # and as an x86-64 macOS program under Rosetta on an Apple silicon runner,
-# which is how it runs on the Mac. Then builds larp itself as a macOS
-# program over it (crates/larp-win32), runs it on the test programs and
-# keeps the binary as an artifact (`larp-macos-native`).
+# which is how it runs on the Mac. Then builds mac-loader itself as a macOS
+# program over it (crates/mac-loader-win32), runs it on the test programs and
+# keeps the binary as an artifact (`mac-loader-macos-native`).
 #
 # Once per commit, on main: each run asks GitHub for an Apple silicon
 # runner, and those are scarce (a job no runner takes is cancelled and the
@@ -33,30 +34,35 @@ jobs:
       - uses: actions/checkout@v4
       - name: Rust toolchain (rust-toolchain.toml)
         run: rustup show
-      - name: Test larp-native
-        run: cargo test -p larp-native
-      - name: Test larp-native (release)
-        run: cargo test -p larp-native --release
+      - name: Test mac-loader-native
+        run: cargo test -p mac-loader-native
+      - name: Test mac-loader-native (release)
+        run: cargo test -p mac-loader-native --release
       - name: Run a Windows program natively (hello.exe, no Wine)
-        run: cargo run -p larp-native --example run -- crates/larp-native/tests/fixtures/hello.exe from Linux
+        run: cargo run -p mac-loader-native --example run -- crates/mac-loader-native/tests/fixtures/hello.exe from Linux
       - name: Run a Windows API program natively (winapi.exe, kernel32 without Windows)
-        run: cargo run -p larp-native --example run -- crates/larp-native/tests/fixtures/winapi.exe
+        run: cargo run -p mac-loader-native --example run -- crates/mac-loader-native/tests/fixtures/winapi.exe
       - name: Run a program with its own DLLs natively (everything.exe)
-        run: cargo run -p larp-native --example run -- crates/larp-native/tests/fixtures/everything.exe
-      # larp itself over larp-native, as on the Mac (`--cfg larp_native` on Linux).
-      - name: Test the Win32 shim (larp-win32)
-        run: cargo test -p larp-win32
-      - name: Build larp natively (no Wine)
+        run: cargo run -p mac-loader-native --example run -- crates/mac-loader-native/tests/fixtures/everything.exe
+      # mac-loader itself over mac-loader-native, as on the Mac (`--cfg mac_loader_native` on Linux).
+      - name: Test the Win32 shim (mac-loader-win32)
+        run: cargo test -p mac-loader-win32
+      - name: Build mac-loader natively (no Wine)
         env:
-          RUSTFLAGS: --cfg larp_native
+          RUSTFLAGS: --cfg mac_loader_native
           CARGO_TARGET_DIR: target/native
-        run: cargo build -p larp
-      - name: Run larp natively on a Windows program (map and bind)
+        run: cargo build -p mac-loader
+      - name: Test every crate natively (no Wine)
+        env:
+          RUSTFLAGS: --cfg mac_loader_native
+          CARGO_TARGET_DIR: target/native
+        run: cargo test --workspace
+      - name: Run mac-loader natively on a Windows program (map and bind)
         run: |
           mkdir -p target/no-shaders
-          target/native/debug/larp --help
-          target/native/debug/larp inspect crates/larp-native/tests/fixtures/hello.exe --imports
-          LARP_SHADER_REPLACE=target/no-shaders target/native/debug/larp run crates/larp-native/tests/fixtures/hello.exe
+          target/native/debug/mac-loader --help
+          target/native/debug/mac-loader inspect crates/mac-loader-native/tests/fixtures/hello.exe --imports
+          MAC_LOADER_SHADER_REPLACE=target/no-shaders target/native/debug/mac-loader run crates/mac-loader-native/tests/fixtures/hello.exe
 
   macos-rosetta:
     runs-on: macos-latest
@@ -68,38 +74,38 @@ jobs:
         run: |
           rustup show
           rustup target add x86_64-apple-darwin
-      - name: Test larp-native as an x86-64 program under Rosetta
+      - name: Test mac-loader-native as an x86-64 program under Rosetta
         run: |
           uname -m
-          cargo test -p larp-native --target x86_64-apple-darwin -- --test-threads=1
-          cargo test -p larp-native --target x86_64-apple-darwin
+          cargo test -p mac-loader-native --target x86_64-apple-darwin -- --test-threads=1
+          cargo test -p mac-loader-native --target x86_64-apple-darwin
       - name: Run a Windows program natively on the Mac (hello.exe, no Wine)
         run: |
-          cargo run -p larp-native --target x86_64-apple-darwin --example run -- \
-            crates/larp-native/tests/fixtures/hello.exe from macOS
+          cargo run -p mac-loader-native --target x86_64-apple-darwin --example run -- \
+            crates/mac-loader-native/tests/fixtures/hello.exe from macOS
       - name: Run a Windows API program natively on the Mac (winapi.exe)
         run: |
-          cargo run -p larp-native --target x86_64-apple-darwin --example run -- \
-            crates/larp-native/tests/fixtures/winapi.exe
+          cargo run -p mac-loader-native --target x86_64-apple-darwin --example run -- \
+            crates/mac-loader-native/tests/fixtures/winapi.exe
       - name: Run a program with its own DLLs natively on the Mac (everything.exe)
         run: |
-          cargo run -p larp-native --target x86_64-apple-darwin --example run -- \
-            crates/larp-native/tests/fixtures/everything.exe
-      - name: Test the Win32 shim under Rosetta (larp-win32)
-        run: cargo test -p larp-win32 --target x86_64-apple-darwin
-      - name: Build larp as a macOS program (no Wine)
-        run: cargo build --release -p larp --target x86_64-apple-darwin
-      - name: Run native larp on the Mac (map and bind a Windows program)
+          cargo run -p mac-loader-native --target x86_64-apple-darwin --example run -- \
+            crates/mac-loader-native/tests/fixtures/everything.exe
+      - name: Test the Win32 shim under Rosetta (mac-loader-win32)
+        run: cargo test -p mac-loader-win32 --target x86_64-apple-darwin
+      - name: Build mac-loader as a macOS program (no Wine)
+        run: cargo build --release -p mac-loader --target x86_64-apple-darwin
+      - name: Run native mac-loader on the Mac (map and bind a Windows program)
         run: |
-          larp=target/x86_64-apple-darwin/release/larp
-          file "$larp"
+          bin=target/x86_64-apple-darwin/release/mac-loader
+          file "$bin"
           mkdir -p target/no-shaders
-          "$larp" --help
-          "$larp" inspect crates/larp-native/tests/fixtures/hello.exe --imports
-          LARP_SHADER_REPLACE=target/no-shaders "$larp" run crates/larp-native/tests/fixtures/hello.exe
+          "$bin" --help
+          "$bin" inspect crates/mac-loader-native/tests/fixtures/hello.exe --imports
+          MAC_LOADER_SHADER_REPLACE=target/no-shaders "$bin" run crates/mac-loader-native/tests/fixtures/hello.exe
       - name: Keep the binary
         uses: actions/upload-artifact@v4
         with:
-          name: larp-macos-native
-          path: target/x86_64-apple-darwin/release/larp
+          name: mac-loader-macos-native
+          path: target/x86_64-apple-darwin/release/mac-loader
           if-no-files-found: error

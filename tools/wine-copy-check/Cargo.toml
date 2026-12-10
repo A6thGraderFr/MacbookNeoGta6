@@ -1,5 +1,5 @@
-# A check of the in-process title memory copy (larp-gpu `safecopy::wine`) under
-# the Wine on this machine: built on its own, not part of the larp workspace.
+# A check of the in-process title memory copy (mac-loader-gpu `safecopy::wine`) under
+# the Wine on this machine: built on its own, not part of the mac-loader workspace.
 # The Mac kit has it as bin/wine-copy-check.exe ("Start on Mac.command" --check-copies).
 [package]
 name = "wine-copy-check"

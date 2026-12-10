@@ -2,13 +2,13 @@
 
 # 🍎 MacbookNeoGta6
 
-**larp on an Apple silicon Mac, aimed at the 8 GB MacBook Neo (A18 Pro)**
+**Mac-Loader on an Apple silicon Mac, aimed at the 8 GB MacBook Neo (A18 Pro)**
 
 [![Native port](https://github.com/A6thGraderFr/MacbookNeoGta6/actions/workflows/native.yml/badge.svg)](https://github.com/A6thGraderFr/MacbookNeoGta6/actions/workflows/native.yml)
 [![Mac kit](https://github.com/A6thGraderFr/MacbookNeoGta6/actions/workflows/mac-kit.yml/badge.svg)](https://github.com/A6thGraderFr/MacbookNeoGta6/actions/workflows/mac-kit.yml)
 ![macOS 15.4+](https://img.shields.io/badge/macOS-15.4%2B-black?logo=apple)
 ![Apple silicon](https://img.shields.io/badge/Apple%20silicon-Rosetta%202-555?logo=apple)
-![Rust](https://img.shields.io/badge/Rust-larp--native-orange?logo=rust)
+![Rust](https://img.shields.io/badge/Rust-mac--loader--native-orange?logo=rust)
 ![Windows functions rebuilt](https://img.shields.io/badge/Windows%20functions%20rebuilt-1%2C397-2ea44f)
 ![Tests](https://img.shields.io/badge/tests-96%20Linux%20%C2%B7%2097%20Mac-2ea44f)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
@@ -23,7 +23,7 @@ Mac port by **[A6thGraderFr](https://github.com/A6thGraderFr)**
 
 ---
 
-larp is a compatibility layer that runs Xbox Series titles on Windows from files you supply.
+mac-loader is a compatibility layer that runs Xbox Series titles on Windows from files you supply.
 This fork does two things with it:
 
 1. 🍷 makes it start under **Wine + Apple's D3DMetal** on macOS, with settings cut down for a
@@ -34,7 +34,7 @@ This fork does two things with it:
 | | State |
 |---|---|
 | 🍷 **On Wine** (free Game Porting Toolkit or CrossOver) | Built and packaged as the Mac kit; **not yet run on a Mac** |
-| 🦀 **Without Wine** (`crates/larp-native`) | Windows memory, executables **and DLLs**, threads, timers, the thread pool, completion ports, exceptions, the C runtime and kernel32 (**1,397 Windows functions**) done and tested; **larp itself now builds as a real macOS program** over it and loads Windows programs with no Wine; no picture yet (no Metal renderer), so the game does not run ([status](#-status-at-a-glance)) |
+| 🦀 **Without Wine** (`crates/mac-loader-native`) | Windows memory, executables **and DLLs**, threads, timers, the thread pool, completion ports, exceptions, the C runtime and kernel32 (**1,397 Windows functions**) done and tested; **Mac-Loader itself now builds as a real macOS program** over it and loads Windows programs with no Wine; no picture yet (no Metal renderer), so the game does not run ([status](#-status-at-a-glance)) |
 | 🪟 **On Windows** | Behaves like upstream larp-amd |
 
 > ⚠️ **Status: untested on real hardware.** It compiles and the launcher is written, but
@@ -53,9 +53,9 @@ affiliated with or endorsed by any game developer or publisher.
 1. **No CrossOver needed.** You need **macOS 15.4+**, Rosetta 2 and a Wine with Apple's
    D3DMetal. The free one: Apple's Game Porting Toolkit, packaged for Homebrew
    (`brew install --cask gcenx/wine/game-porting-toolkit`; the launcher offers to run it).
-   That build is Wine 7.7 with D3DMetal 3.0; larp now runs on Wine that old (experimental,
+   That build is Wine 7.7 with D3DMetal 3.0; Mac-Loader now runs on Wine that old (experimental,
    see below). CrossOver 24+ still works (`--crossover`).
-2. In this repository: **Actions → Mac kit → latest run → Artifacts → larp-mac-kit**.
+2. In this repository: **Actions → Mac kit → latest run → Artifacts → mac-loader-mac-kit**.
    (Turn Actions on for the fork first if it is off.)
 3. Unzip it twice, right-click **`Start on Mac.command` → Open**, pick your game folder.
 4. Wait. The first start translates every shader, which can take over an hour on this Mac.
@@ -74,28 +74,28 @@ Running with no Wine at all is being built, but the game does not run that way y
 |---|---|
 | Detects Wine on macOS (`wine_get_host_version`) | Turns on Mac defaults; logs a `host ... Darwin` line |
 | A Mac GPU that D3DMetal shows as "AMD" is not treated as a Radeon | The AMD Windows driver workarounds don't apply to Metal |
-| Goes on without the D3D12 enhanced-barrier bit if the interfaces exist | larp refused such GPUs outright; D3DMetal may leave the bit off |
+| Goes on without the D3D12 enhanced-barrier bit if the interfaces exist | Mac-Loader refused such GPUs outright; D3DMetal may leave the bit off |
 | Texture detail gets a **3 levels down** step; Macs default to 2 | 8 GB is shared by macOS, the GPU and the game |
 | GPU budget = 3/5 of what the system offers on unified memory | The "VRAM" is the same RAM the game uses |
-| Kept pipelines off on Mac (`LARP_KEEP_DRAWN`) | Saves host RAM; costs a hitch at a pipeline's first draw |
+| Kept pipelines off on Mac (`MAC_LOADER_KEEP_DRAWN`) | Saves host RAM; costs a hitch at a pipeline's first draw |
 | Present skipped while the window is minimized | D3DMetal can hang for good when the window is hidden |
 | 30 fps cap by default on Mac (picture and effects untouched) | The console's own rate; steadier on a fanless Mac |
 | **Hot pages**: memory rewritten every frame is not re-armed for write tracking | Each re-arm costs a fault per 4 KiB page under Wine + Rosetta |
 | Even frame pacing on by default on Mac | No 45/21 ms judder when a frame just misses |
 | Short waits sleep inside the process under Wine (frame pacing, GPU value watch, controller polls) | A plain sleep under Wine is a wine server timer: a millisecond or more, with server round trips |
-| The game's long `Sleep(0)` busy-waits rest 0.1 ms a pass after 2 ms (`LARP_SPIN_EASE`) | The render thread held one of the two fast cores for every wait on the GPU |
+| The game's long `Sleep(0)` busy-waits rest 0.1 ms a pass after 2 ms (`MAC_LOADER_SPIN_EASE`) | The render thread held one of the two fast cores for every wait on the GPU |
 | Asset streaming workers below the title's priority, cores − 2 | Streaming does not steal the frame threads' CPU |
 | Streaming workers reuse their read and inflate buffers | No allocate, zero and free (map and unmap under Wine) per request while the world streams |
 | Decoded-texture store: 24 GB cap, 64 MB write queue on Mac | 256 GB / 256 MB defaults do not fit a MacBook Neo |
 | Pipeline cache folder keyed by Wine + macOS, not vkd3d-proton's blob header | D3DMetal's blobs have no such header; compiled shaders are reused between runs |
 | Stored shader containers mapped from disk for the run, not copied into RAM | macOS can drop and re-read those pages; the start held that file twice and a copy of every container |
-| **Translated shaders' code kept in a mapped file**, not in RAM (`LARP_SHADER_CODE_FILE`) | The code of every shader translated in a run was held in RAM for the whole run; now it is pages of one file of the run's, which macOS drops under pressure instead of swapping. Works on every OS |
-| **Runs on Wine 7.7 / 8.0** (the free Game Porting Toolkit build, Whisky, CrossOver 22/23), no CrossOver needed | Those Wines lack memory placeholders and five functions larp.exe imported, so it would not even load. Now: the functions are looked up at run time; the game's physical memory is mapped with plain reservations when there are no placeholders (`LARP_PLACEHOLDERS`); Wine's 32-bit address limits are enforced by larp when Wine ignores them; a 26 KB `bcryptprimitives.dll` stand-in in the kit (`compat/`) gives Rust's runtime the `ProcessPrng` those Wines lack. Checked against upstream Wine 7.7's export lists with a linked larp.exe: every import resolves (with the stand-in), but `RoOriginateErrorW`, a stub larp no longer calls under Wine. Not yet run on a Mac |
+| **Translated shaders' code kept in a mapped file**, not in RAM (`MAC_LOADER_SHADER_CODE_FILE`) | The code of every shader translated in a run was held in RAM for the whole run; now it is pages of one file of the run's, which macOS drops under pressure instead of swapping. Works on every OS |
+| **Runs on Wine 7.7 / 8.0** (the free Game Porting Toolkit build, Whisky, CrossOver 22/23), no CrossOver needed | Those Wines lack memory placeholders and five functions mac-loader.exe imported, so it would not even load. Now: the functions are looked up at run time; the game's physical memory is mapped with plain reservations when there are no placeholders (`MAC_LOADER_PLACEHOLDERS`); Wine's 32-bit address limits are enforced by Mac-Loader when Wine ignores them; a 26 KB `bcryptprimitives.dll` stand-in in the kit (`compat/`) gives Rust's runtime the `ProcessPrng` those Wines lack. Checked against upstream Wine 7.7's export lists with a linked mac-loader.exe: every import resolves (with the stand-in), but `RoOriginateErrorW`, a stub Mac-Loader no longer calls under Wine. Not yet run on a Mac |
 | Device errors no longer call `RoOriginateErrorW` under Wine | A stub in Wine before 11 (CrossOver 24/25 too): a refused device ended the run with "unimplemented function" instead of the reason |
-| Startup check: CPU features under Rosetta (larp) | Without AVX2 the game stops at once; now it says so up front |
-| Startup check: can the GPU read game memory where it lies (`LARP_UMA_PROBE`) | On a Mac the GPU's copies of game memory are the same RAM twice; the answer says whether they can go |
+| Startup check: CPU features under Rosetta (Mac-Loader) | Without AVX2 the game stops at once; now it says so up front |
+| Startup check: can the GPU read game memory where it lies (`MAC_LOADER_UMA_PROBE`) | On a Mac the GPU's copies of game memory are the same RAM twice; the answer says whether they can go |
 | Memory breakdown in the log once a minute on Mac | Says where the 8 GB went: copies, textures, budget |
-| **Game memory copied inside the process** under Wine, not through Windows calls (`LARP_WINE_IN_PLACE`) | Wine 9.0 to 9.10 (CrossOver 24 is 9.0) freezes the whole game for each of thousands of copies a frame on macOS; every Wine sends each write through the wineserver |
+| **Game memory copied inside the process** under Wine, not through Windows calls (`MAC_LOADER_WINE_IN_PLACE`) | Wine 9.0 to 9.10 (CrossOver 24 is 9.0) freezes the whole game for each of thousands of copies a frame on macOS; every Wine sends each write through the wineserver |
 | `mac/Start on Mac.command` + **Mac kit** workflow | One-click start; a Windows build without a Windows PC |
 
 </details>
@@ -107,27 +107,27 @@ Running with no Wine at all is being built, but the game does not run that way y
 
 | Variable | Default on Mac | Meaning |
 |---|---|---|
-| `LARP_MAC_DEFAULTS` | on | `0` behaves like a PC; `1` forces Mac defaults anywhere |
-| `LARP_ENHANCED_BARRIERS` | `assume` | `require` refuses a GPU that reports no enhanced barriers |
-| `LARP_TEXTURE_DETAIL` | `2` | `0` full … `3` lowest (launcher: `--textures N`) |
-| `LARP_KEEP_DRAWN` | off | `1` keeps drawn pipelines in RAM again |
-| `LARP_EVEN_PACING` | on | `0` lets a frame start early to catch up after a late one |
-| `LARP_SPIN_EASE` | on | `0` lets the game's `Sleep(0)` busy-waits spin as on a PC |
-| `LARP_WATCH_HOT` | `100` (ms) | `0` re-arms write tracking on every page at every asking, as on a PC |
-| `LARP_UMA_PROBE` | on | `0` skips the startup check of whether the GPU can read game memory in place |
-| `LARP_WINE_IN_PLACE` | on | `0` copies game memory through Windows calls again (`1` turns it on under any Wine) |
-| `LARP_SHADER_CODE_FILE` | on | `0` keeps translated shaders' code in RAM again |
-| `LARP_PLACEHOLDERS` | on where the host has them | `0` maps the game's memory without memory placeholders, as on Wine before 9.0 (to try that path anywhere) |
+| `MAC_LOADER_MAC_DEFAULTS` | on | `0` behaves like a PC; `1` forces Mac defaults anywhere |
+| `MAC_LOADER_ENHANCED_BARRIERS` | `assume` | `require` refuses a GPU that reports no enhanced barriers |
+| `MAC_LOADER_TEXTURE_DETAIL` | `2` | `0` full … `3` lowest (launcher: `--textures N`) |
+| `MAC_LOADER_KEEP_DRAWN` | off | `1` keeps drawn pipelines in RAM again |
+| `MAC_LOADER_EVEN_PACING` | on | `0` lets a frame start early to catch up after a late one |
+| `MAC_LOADER_SPIN_EASE` | on | `0` lets the game's `Sleep(0)` busy-waits spin as on a PC |
+| `MAC_LOADER_WATCH_HOT` | `100` (ms) | `0` re-arms write tracking on every page at every asking, as on a PC |
+| `MAC_LOADER_UMA_PROBE` | on | `0` skips the startup check of whether the GPU can read game memory in place |
+| `MAC_LOADER_WINE_IN_PLACE` | on | `0` copies game memory through Windows calls again (`1` turns it on under any Wine) |
+| `MAC_LOADER_SHADER_CODE_FILE` | on | `0` keeps translated shaders' code in RAM again |
+| `MAC_LOADER_PLACEHOLDERS` | on where the host has them | `0` maps the game's memory without memory placeholders, as on Wine before 9.0 (to try that path anywhere) |
 
 </details>
 
-Every other `LARP_*` switch is in [docs/environment-variables.md](docs/environment-variables.md)
+Every other `MAC_LOADER_*` switch is in [docs/environment-variables.md](docs/environment-variables.md)
 (written for the Windows builds; some rows describe upstream features).
 
 ### 🧠 Why it needs so much memory
 
 The game is a Series S title and plans for 7.6 GB of its own, nearly all of the Mac's 8 GB.
-larp also keeps a second copy of what the GPU reads: textures in the GPU's format, the game's
+mac-loader also keeps a second copy of what the GPU reads: textures in the GPU's format, the game's
 buffers, and 4 MB chunks of other game memory (3.3 GB of those in one measured PC run). On a PC
 those copies live in the graphics card; on a Mac they share the same RAM. Wine keeps the game's
 main memory in a temporary file on macOS, so when RAM runs out macOS writes it to disk instead of
@@ -140,15 +140,15 @@ directly; the `host device: unified memory` log line says whether D3DMetal allow
 ## 🦀 Running without Wine (in progress)
 
 Wine works by pretending to be Windows for a whole Windows program. The plan here is smaller
-and more direct: make larp a real macOS program, and give the game's code only the Windows
+and more direct: make Mac-Loader a real macOS program, and give the game's code only the Windows
 functions it actually calls, rebuilt in Rust on top of macOS. Rosetta still runs the x86-64
-code (larp's and the game's) on Apple silicon. That runtime is **`crates/larp-native`**.
+code (Mac-Loader's and the game's) on Apple silicon. That runtime is **`crates/mac-loader-native`**.
 
 **The game does not run this way yet.** Ordinary Windows programs already do, from start to
 exit: programs that use the C runtime, programs that call Windows itself, and programs that
-bring **DLLs of their own**. And **larp itself is now a macOS program**: built for
+bring **DLLs of their own**. And **Mac-Loader itself is now a macOS program**: built for
 `x86_64-apple-darwin`, it starts with no Wine, maps a Windows executable and binds its imports
-to larp-native and its own Xbox code. What it cannot do yet is draw: its Direct3D 12 calls
+to mac-loader-native and its own Xbox code. What it cannot do yet is draw: its Direct3D 12 calls
 have nothing under them on macOS ([what is missing](#-what-is-not-done-yet)).
 
 ### 📊 Status at a glance
@@ -156,11 +156,11 @@ have nothing under them on macOS ([what is missing](#-what-is-not-done-yet)).
 | | |
 |---|---|
 | 🧮 **Windows functions rebuilt** | **1,397**: 561 from `kernel32`/`kernelbase`/`ntdll`, 836 from the C runtime |
-| 📝 **Rust written** | about 25,900 lines in `crates/larp-native`, plus the shim that puts larp on it (`crates/larp-win32`, the vendored `windows` crates in `third_party/`) |
+| 📝 **Rust written** | about 25,900 lines in `crates/mac-loader-native`, plus the shim that puts Mac-Loader on it (`crates/mac-loader-win32`, the vendored `windows` crates in `third_party/`) |
 | 🧪 **Tests** | **96 on Linux, 97 on the Mac** (the extra one reads back what macOS really did with a thread's priority); all 96 pass on Linux. On the Mac, this round's first run passed 90 of 91 library tests, every new part included; the one failure was the test's own expectation (fixed), and the full run of the latest commit waits for a GitHub Mac runner |
 | ▶️ **Windows programs that run with no Wine** | 3 programs and 3 DLLs: `hello.exe`, `winapi.exe`, `everything.exe` with `plugin.dll`, `extra.dll`, `refuse.dll` |
 | 🍏 **Checked on an Apple silicon Mac** | Yes, on GitHub's Mac runners under Rosetta, every push to `main` |
-| 🖥️ **larp as a macOS program** | ✅ Builds for macOS with no Wine; `larp --help`, `larp inspect` and `larp run` (map and bind) work on Linux; the Mac CI job builds it, runs the same and keeps the binary (`larp-macos-native`) |
+| 🖥️ **Mac-Loader as a macOS program** | ✅ Builds for macOS with no Wine; `mac-loader --help`, `mac-loader inspect` and `mac-loader run` (map and bind) work on Linux; the Mac CI job builds it, runs the same and keeps the binary (`mac-loader-macos-native`) |
 | 🎮 **The game** | ❌ Not yet: there is no Metal renderer, so D3D12 has nothing under it |
 
 ### 🧱 The idea in one picture
@@ -169,7 +169,7 @@ have nothing under them on macOS ([what is missing](#-what-is-not-done-yet)).
    the game's own x86-64 code (the .exe you supply), and any DLLs it brings
             │  calls Windows functions: CreateThread, printf, VirtualAlloc, ReadFile ...
             ▼
-   larp-native: those functions, rebuilt in Rust            ◀── what is being built
+   mac-loader-native: those functions, rebuilt in Rust            ◀── what is being built
      ├─ kernel32    threads, locks, waits, timers, the thread pool, completion
      │              ports, files, mappings, heaps, DLLs, resources        561 functions
      ├─ C runtime   printf, malloc, qsort, strings, math, setjmp, threads 836 functions
@@ -296,17 +296,17 @@ Honest list, roughly in the order it matters for the game:
 | Not yet | What it means |
 |---|---|
 | 🎨 **A Metal renderer** | The game draws through Direct3D 12. Replacing that with Apple's Metal is the largest single piece of work, and has not started. |
-| 🖼️ **Windows, input, D3D12 under larp** | larp's own calls to `user32`, `gdi32`, D3D12/DXGI, HID and XInput reach stand-ins that fail the way the real function fails (`crates/larp-win32`): no window, no controller, no device. The D3D12 ones are placeholders for the Metal backend. |
+| 🖼️ **Windows, input, D3D12 under Mac-Loader** | Mac-Loader's own calls to `user32`, `gdi32`, D3D12/DXGI, HID and XInput reach stand-ins that fail the way the real function fails (`crates/mac-loader-win32`): no window, no controller, no device. The D3D12 ones are placeholders for the Metal backend. |
 | 🧩 **Other system DLLs** | `user32`, `gdi32`, `advapi32`, `ole32`/COM, `dxgi`, `d3d12`, `xaudio2`, `ws2_32`, `bcrypt` and the rest are not there. A program that imports any of them is refused before it starts, with the list of what is missing. |
 | ➕ **C++ runtime pieces** | C++ exceptions (`_CxxThrowException`, `__CxxFrameHandler4`) and `msvcp140`, the C++ standard library. |
 | ⚡ **Truly asynchronous I/O** | Every read and write finishes before the call returns (then reports like Windows: event, port packet or APC). Correct, but a slow disk read blocks the calling thread. |
 | 🔒 **Smaller gaps** | No `CreateProcess`; thread affinity is recorded but not applied (macOS has none); `SEC_IMAGE` mappings are refused. |
-| 🧑‍💻 **A run on a real MacBook Neo** | Every Mac result so far comes from GitHub's Apple silicon runners. Nobody has run larp-native on the target laptop yet. |
+| 🧑‍💻 **A run on a real MacBook Neo** | Every Mac result so far comes from GitHub's Apple silicon runners. Nobody has run mac-loader-native on the target laptop yet. |
 
 ### 🍏 Tuned for the MacBook Neo
 
 The MacBook Neo has 8 GB of memory shared by the CPU and GPU, two performance cores and four
-efficiency cores. What larp-native does about that:
+efficiency cores. What mac-loader-native does about that:
 
 | Tuning | Why |
 |---|---|
@@ -315,7 +315,7 @@ efficiency cores. What larp-native does about that:
 | **SRW locks spin before they sleep** | Like Windows' own. A lock held for a few hundred cycles is cheaper to wait out on another core than to sleep and be woken, which costs microseconds, more where Rosetta translates the system calls. Critical sections spin as the program asks (up to 4,000 rounds). |
 | **Waits wake only who they should** | A signal wakes only the threads waiting on that object, not every waiting thread in the process, so no CPU time or battery is spent on threads that go straight back to sleep. |
 | **The Mac's own `memcpy`** | `memcpy`, `memmove`, `memset` and `memcmp` are the system's optimised ones, not Rust loops. |
-| **Built as one unit** | larp-native is compiled as a single code-generation unit with link-time optimisation in release builds, so the compiler can inline across every Windows call. |
+| **Built as one unit** | mac-loader-native is compiled as a single code-generation unit with link-time optimisation in release builds, so the compiler can inline across every Windows call. |
 | **The game is told it has the Neo's machine** | `KUSER_SHARED_DATA` and the system calls report 8 GB of memory and the Mac's real number of cores. |
 
 ### 🗂️ Every part
@@ -336,14 +336,14 @@ efficiency cores. What larp-native does about that:
 | **Resources** | ✅ Done, tested (new) |
 | **Thread priorities as macOS QoS classes** | ✅ Done, tested on a Mac (new) |
 | Running whole Windows programs natively (`run` example) | ✅ Three programs and three DLLs, on Linux and on an Apple silicon Mac |
-| **larp itself as a macOS program: every crate built for macOS, its Windows calls on larp-native (`crates/larp-win32`)** | ✅ Done (new): links and runs on Linux, built and run by the Mac CI job; windows, input and D3D12 are stand-ins |
+| **Mac-Loader itself as a macOS program: every crate built for macOS, its Windows calls on mac-loader-native (`crates/mac-loader-win32`)** | ✅ Done (new): links and runs on Linux, built and run by the Mac CI job; windows, input and D3D12 are stand-ins |
 | A Metal renderer in place of D3D12 | ❌ Not started (the largest part) |
 
 ### ▶️ Try it: Windows programs, running with no Wine
 
 Three small Windows x64 console programs, and three DLLs, live in
-`crates/larp-native/tests/fixtures`. They were built with the Windows toolchain (clang for
-`x86_64-pc-windows-msvc`, lld-link and llvm-rc) and are checked in, and larp-native loads and
+`crates/mac-loader-native/tests/fixtures`. They were built with the Windows toolchain (clang for
+`x86_64-pc-windows-msvc`, lld-link and llvm-rc) and are checked in, and mac-loader-native loads and
 runs them like Windows would. On a Mac, add `--target x86_64-apple-darwin` after `run`
 (Rosetta runs it).
 
@@ -353,7 +353,7 @@ runs them like Windows would. On a Mac, add `--target x86_64-apple-darwin` after
 port, the thread pool, file mappings and `_beginthreadex`:
 
 ```bash
-cargo run -p larp-native --example run -- crates/larp-native/tests/fixtures/everything.exe
+cargo run -p mac-loader-native --example run -- crates/mac-loader-native/tests/fixtures/everything.exe
 ```
 
 ```text
@@ -387,7 +387,7 @@ runs in a row, identical).
 It imports 64 functions from `kernel32.dll`:
 
 ```bash
-cargo run -p larp-native --example run -- crates/larp-native/tests/fixtures/winapi.exe
+cargo run -p mac-loader-native --example run -- crates/mac-loader-native/tests/fixtures/winapi.exe
 ```
 
 ```text
@@ -415,7 +415,7 @@ into a Windows exception and caught by the program's own `__except`.
 <summary><b><code>hello.exe</code>: the C runtime only</b> (click to open)</summary>
 
 ```bash
-cargo run -p larp-native --example run -- crates/larp-native/tests/fixtures/hello.exe hi
+cargo run -p mac-loader-native --example run -- crates/mac-loader-native/tests/fixtures/hello.exe hi
 ```
 
 ```text
@@ -433,14 +433,14 @@ atexit: goodbye from the Windows side
 
 </details>
 
-### ▶️ Try it: larp itself, with no Wine
+### ▶️ Try it: Mac-Loader itself, with no Wine
 
-Download **`larp-macos-native`** from the latest
+Download **`mac-loader-macos-native`** from the latest
 [Native port run](https://github.com/A6thGraderFr/MacbookNeoGta6/actions/workflows/native.yml)
 (an x86-64 macOS binary; Rosetta runs it), or build it on a Mac:
 
 ```bash
-cargo build --release -p larp --target x86_64-apple-darwin
+cargo build --release -p mac-loader --target x86_64-apple-darwin
 ```
 
 ```bash
@@ -448,24 +448,24 @@ mkdir -p no-shaders
 ```
 
 ```bash
-LARP_SHADER_REPLACE=no-shaders target/x86_64-apple-darwin/release/larp run crates/larp-native/tests/fixtures/hello.exe
+MAC_LOADER_SHADER_REPLACE=no-shaders target/x86_64-apple-darwin/release/mac-loader run crates/mac-loader-native/tests/fixtures/hello.exe
 ```
 
 It maps the program and binds every import (`bound hello.exe: 3 hle, 20 host, 0 title, 0
-missing`). `--execute` goes on into larp's start-up for a title, and for a test program stops
-where larp looks for the game's own code. On Linux the same build is
-`RUSTFLAGS="--cfg larp_native" cargo build -p larp`.
+missing`). `--execute` goes on into Mac-Loader's start-up for a title, and for a test program stops
+where Mac-Loader looks for the game's own code. On Linux the same build is
+`RUSTFLAGS="--cfg mac_loader_native" cargo build -p mac-loader`.
 
 ### 🧪 Tests
 
 The **Native port** workflow (`.github/workflows/native.yml`) runs on every push to `main`. It
 runs the whole suite on Linux (debug and release) and on an Apple silicon Mac as an x86-64
 program under Rosetta, then runs `hello.exe`, `winapi.exe` and `everything.exe` on both, then
-builds larp itself as a native program on both, tests the shim (`larp-win32`) and runs larp on
-`hello.exe`; the Mac job keeps the binary as `larp-macos-native`. The
+builds Mac-Loader itself as a native program on both, tests the shim (`mac-loader-win32`) and runs Mac-Loader on
+`hello.exe`; the Mac job keeps the binary as `mac-loader-macos-native`. The
 Mac job has one extra test: it sets a thread's Windows priority and asks macOS which QoS class
 the thread really got. On its first run it caught a mistake in the test itself, and showed that
-macOS gives each priority exactly the class larp-native asks for. To run them on your own Mac (Rosetta installed:
+macOS gives each priority exactly the class mac-loader-native asks for. To run them on your own Mac (Rosetta installed:
 `softwareupdate --install-rosetta --agree-to-license`):
 
 ```bash
@@ -473,7 +473,7 @@ rustup target add x86_64-apple-darwin
 ```
 
 ```bash
-cargo test -p larp-native --target x86_64-apple-darwin
+cargo test -p mac-loader-native --target x86_64-apple-darwin
 ```
 
 How it works, what is left and the known caveats: **[docs/native-macos.md](docs/native-macos.md)**.
@@ -486,9 +486,9 @@ Rebuilding Windows one function at a time means meeting all its odd corners. A f
 
 - 🧵 **Windows thread ids are multiples of 4.** They come from the same table as handles, which
   counts in fours. macOS thread ids are 64-bit numbers and Linux's are small process ids, so
-  larp-native hands out Windows-style ids itself, from `0x100` up. `winapi.exe` checks it.
+  mac-loader-native hands out Windows-style ids itself, from `0x100` up. `winapi.exe` checks it.
 - 🚪 **`ExitThread` does not clean up, on purpose.** Windows ends a thread on the spot: no
-  destructors, no `__finally` blocks. larp-native copies that by jumping straight back to where
+  destructors, no `__finally` blocks. mac-loader-native copies that by jumping straight back to where
   the thread started, past every frame of the program's code, instead of unwinding.
 - 📅 **Windows counts time from 1 January 1601.** That year starts a 400-year cycle of the
   Gregorian calendar, which keeps the leap-year maths simple (and it was a Monday). A Windows
@@ -497,13 +497,13 @@ Rebuilding Windows one function at a time means meeting all its odd corners. A f
 - 🔡 **Windows sorts `a` before `A`.** Its language-aware string comparison puts lowercase
   first, the opposite of character-code order, where `A` is 65 and `a` is 97.
 - 🎲 **Same seed, same "random" numbers.** Windows' `rand()` after `srand(1)` gives 41, then
-  18467. larp-native uses the same formula, so a game that seeds its randomness gets exactly
+  18467. mac-loader-native uses the same formula, so a game that seeds its randomness gets exactly
   what it would get on Windows.
 - 🪤 **A bug in the test, not in the emulator.** The first `winapi.exe` hung. It signalled an
   auto-reset event three times before anyone was waiting, and an event remembers only one
   signal. It would have hung on real Windows too. It now uses a semaphore, which counts.
 - 🕳️ **macOS keeps the first 4 GiB of every program empty** (`__PAGEZERO`), and Windows' shared
-  clock page sits at `0x7ffe0000`, right inside it. larp must be linked with a smaller page zero
+  clock page sits at `0x7ffe0000`, right inside it. Mac-Loader must be linked with a smaller page zero
   for that address to be free.
 - 🍏 **macOS is not Linux**, as the first Mac CI run showed: `shm_open` refuses the
   close-on-exec flag, shared memory cannot be mapped copy-on-write, and the smallest signal stack
@@ -514,7 +514,7 @@ Rebuilding Windows one function at a time means meeting all its odd corners. A f
 - 🖥️ **"Are you a console?" is answered by failing.** The C runtime asks `GetConsoleMode`; when
   output goes to a file or a pipe the call fails, and that failure is the answer.
 - 🎭 **Fake DLLs with real headers.** Programs check that `GetModuleHandle("kernel32")` points at
-  memory starting with `MZ`, the two letters every Windows executable starts with. larp-native
+  memory starting with `MZ`, the two letters every Windows executable starts with. mac-loader-native
   gives each system DLL a page with a made-up header, and `GetProcAddress` looks the names up in
   Rust tables.
 - 🧬 **Byte-identical rebuilds.** Adding `winapi.exe` changed the fixture build script, but
@@ -532,11 +532,11 @@ Rebuilding Windows one function at a time means meeting all its odd corners. A f
 - 📦 **A DLL with nothing to move.** The first `LoadLibrary` of `extra.dll` failed: it wanted
   the same address as `plugin.dll` and had no relocation table, so the loader thought it could not
   move. But lld-link leaves the table out when nothing in a DLL holds an address. Windows only
-  refuses to move a DLL whose header says its relocations were *stripped*; larp-native now
+  refuses to move a DLL whose header says its relocations were *stripped*; mac-loader-native now
   follows the same rule.
 - 📬 **`DllMain` knows how it was loaded.** Its third argument, documented as "reserved", is
   non-null when the DLL came in through the program's imports and null for `LoadLibrary`.
-  `plugin.dll` checks it, and larp-native passes it the same way.
+  `plugin.dll` checks it, and mac-loader-native passes it the same way.
 - 🔁 **`DisableThreadLibraryCalls` runs too early to just work.** DLLs call it from inside
   `DllMain(DLL_PROCESS_ATTACH)`, before a loader would have signed them up for thread
   notifications. So the loader asks again once `DllMain` returns.
@@ -569,12 +569,12 @@ Windows 10/11 x64, Rust (`rust-toolchain.toml` picks the version), Visual Studio
 build tools and the Windows SDK (`dxc.exe`):
 
 ```powershell
-cargo build --release -p larp
+cargo build --release -p mac-loader
 ```
 
 Or let GitHub build it: the **Mac kit** workflow (`.github/workflows/mac-kit.yml`) does this on
 every push. The native runtime builds anywhere with Rust on x86-64 Linux or macOS:
-`cargo test -p larp-native`.
+`cargo test -p mac-loader-native`.
 
 > ⚠️ **Never run commands or scripts posted in issue comments**, especially lines with
 > `iex`, `irm`, `curl | sh` or `powershell`. Real fixes come as commits in this repository.
@@ -585,11 +585,11 @@ every push. The native runtime builds anywhere with Rust on x86-64 Linux or macO
 
 - **Mac port: [A6thGraderFr](https://github.com/A6thGraderFr)**, who made this fork: the Mac
   support under Wine, the free-Wine (no CrossOver) path, the Mac kit, and the no-Wine native
-  runtime in `crates/larp-native` (its memory, loader, threads, exceptions, C runtime and
+  runtime in `crates/mac-loader-native` (its memory, loader, threads, exceptions, C runtime and
   kernel32).
-- **[larp-amd](https://github.com/iceboerg00/larp-amd)**, **[larp](https://github.com/larpcity/larp)**
+- **[larp-amd](https://github.com/iceboerg00/larp-amd)**, **[Mac-Loader](https://github.com/larpcity/larp)**
   and the **[gamingwithhomie/larp](https://github.com/gamingwithhomie/larp)** fork, with their contributors.
-- **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and contributors, the base of larp.
+- **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and contributors, the base of Mac-Loader.
 - **[Darner](https://github.com/tyr0nsur/Darner)** (DualSense, button prompts, mouse camera) and
   **MrEikka/jaxe** (RX 6000 fixes).
 

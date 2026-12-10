@@ -1,5 +1,5 @@
 #!/bin/bash
-# larp on a Mac (Apple silicon): starts bin/larp.exe through Wine with Apple's
+# mac-loader on a Mac (Apple silicon): starts bin/mac-loader.exe through Wine with Apple's
 # D3DMetal, with settings for a low-memory Mac such as the 8 GB MacBook Neo.
 # No CrossOver needed: the free Game Porting Toolkit build (Wine 7.7 with
 # D3DMetal 3.0, installed with Homebrew; this offers to install it) is used
@@ -11,8 +11,8 @@
 #   --textures N     texture detail: 0 full, 1, 2 (default), 3 = lowest
 #   --series-x       act as a Series X (needs far more memory; not for 8 GB)
 #   --no-hud         no Metal performance HUD
-#   --check-copies   test larp's in-process memory copy under this Wine, then stop
-# Environment: LARP_WINE=/path/to/wine to use a particular Wine.
+#   --check-copies   test mac-loader's in-process memory copy under this Wine, then stop
+# Environment: MAC_LOADER_WINE=/path/to/wine to use a particular Wine.
 #
 # Experimental. Expect crashes; logs go to logs/ beside this file.
 
@@ -44,7 +44,7 @@ done
 say() { printf '\n== %s\n' "$*"; }
 die() {
   printf '\nERROR: %s\n' "$*"
-  osascript -e "display alert \"larp on Mac\" message \"$(printf '%s' "$*" | sed 's/"/\\"/g')\"" >/dev/null 2>&1
+  osascript -e "display alert \"mac-loader on Mac\" message \"$(printf '%s' "$*" | sed 's/"/\\"/g')\"" >/dev/null 2>&1
   printf 'Press Return to close.'; read -r _; exit 1
 }
 # A Mac path as Wine's Z: drive sees it.
@@ -65,9 +65,9 @@ if ! /usr/bin/pgrep -q oahd && ! arch -x86_64 /usr/bin/true 2>/dev/null; then
     *) die "Rosetta 2 is required.";; esac
 fi
 
-# --- larp's files ----------------------------------------------------------
-LARP_EXE="$HERE/bin/larp.exe"
-[ -f "$LARP_EXE" ] || die "bin/larp.exe is missing. Download the Mac kit (larp-mac-kit.zip) from the repository's Actions tab, unzip it, and run this from inside it."
+# --- mac-loader's files ----------------------------------------------------------
+MAC_LOADER_EXE="$HERE/bin/mac-loader.exe"
+[ -f "$MAC_LOADER_EXE" ] || die "bin/mac-loader.exe is missing. Download the Mac kit (mac-loader-mac-kit.zip) from the repository's Actions tab, unzip it, and run this from inside it."
 [ -d "$HERE/bin/shader-replace" ] || die "bin/shader-replace is missing; use the whole Mac kit zip."
 
 # --- Wine with D3DMetal ----------------------------------------------------
@@ -100,7 +100,7 @@ find_other() {
   done
   return 1
 }
-WINE="${LARP_WINE:-}"
+WINE="${MAC_LOADER_WINE:-}"
 KIND=custom
 CX_APP=""
 if [ -z "$WINE" ]; then
@@ -133,8 +133,8 @@ say "Wine: $WINE ($KIND)"
 # Wine 9.0 or newer maps the game's memory with memory placeholders
 # (MapViewOfFile3); older ones (the free toolkit's 7.7, CrossOver 22 and 23)
 # get plain reservations instead, and lack bcryptprimitives.dll, which
-# larp.exe's Rust runtime imports: the kit's stand-in (compat/) goes next to
-# larp.exe for them.
+# mac-loader.exe's Rust runtime imports: the kit's stand-in (compat/) goes next to
+# mac-loader.exe for them.
 OLD_WINE=0
 if [ "$KIND" = crossover ]; then
   CX_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$CX_APP/Contents/Info.plist" 2>/dev/null)"
@@ -170,7 +170,7 @@ if [ -d "$PE_DIR" ]; then
   if [ -e "$PE_DIR/bcryptprimitives.dll" ]; then NEED_PRNG=0; else NEED_PRNG=1; fi
 fi
 if [ "$OLD_WINE" = 1 ]; then
-  echo "Note: Wine before 9.0: no memory placeholders, so larp maps the game's memory without them (experimental)."
+  echo "Note: Wine before 9.0: no memory placeholders, so mac-loader maps the game's memory without them (experimental)."
 fi
 COMPAT_DLL="$HERE/compat/bcryptprimitives.dll"
 if [ "$NEED_PRNG" = 1 ]; then
@@ -185,7 +185,7 @@ fi
 
 PREFIX_ARGS=()
 if [ "$KIND" = crossover ]; then
-  BOTTLE=larp
+  BOTTLE=mac-loader
   CXBOTTLE="$CX_APP/Contents/SharedSupport/CrossOver/bin/cxbottle"
   if [ ! -d "$HOME/Library/Application Support/CrossOver/Bottles/$BOTTLE" ]; then
     say "Making the CrossOver bottle '$BOTTLE' (Windows 10, 64-bit)"
@@ -195,7 +195,7 @@ if [ "$KIND" = crossover ]; then
   PREFIX_ARGS=(--bottle "$BOTTLE")
   export CX_GRAPHICS_BACKEND=d3dmetal
 else
-  export WINEPREFIX="$HOME/Library/Application Support/larp-mac/prefix"
+  export WINEPREFIX="$HOME/Library/Application Support/mac-loader-mac/prefix"
   if [ ! -d "$WINEPREFIX" ]; then
     say "Making the Wine prefix (first time only)"
     mkdir -p "$WINEPREFIX"
@@ -208,13 +208,13 @@ fi
 if [ "$CHECK" = 1 ]; then
   CHECKER="$HERE/bin/wine-copy-check.exe"
   [ -f "$CHECKER" ] || die "bin/wine-copy-check.exe is missing from this kit."
-  say "Checking larp's in-process memory copy under this Wine"
+  say "Checking mac-loader's in-process memory copy under this Wine"
   WINEDEBUG=-all "$WINE" ${PREFIX_ARGS[@]+"${PREFIX_ARGS[@]}"} "$(winpath "$CHECKER")" 2>&1 | tee "$LOGS/check-copies.log"
   status=${PIPESTATUS[0]}
   if [ "$status" = 0 ]; then
-    echo "All checks passed. The in-process copy is on by default (LARP_WINE_IN_PLACE=0 turns it off)."
+    echo "All checks passed. The in-process copy is on by default (MAC_LOADER_WINE_IN_PLACE=0 turns it off)."
   else
-    echo "A check failed (exit $status). Start the game with LARP_WINE_IN_PLACE=0 and send logs/check-copies.log."
+    echo "A check failed (exit $status). Start the game with MAC_LOADER_WINE_IN_PLACE=0 and send logs/check-copies.log."
   fi
   printf 'Press Return to close.'; read -r _; exit "$status"
 fi
@@ -246,24 +246,24 @@ motion_blur = off
 INI
 fi
 
-# --- larp's switches ---------------------------------------------------------
-export LARP_GAME_DIR="$(winpath "$GAME_DIR")"
-export LARP_CACHE_DIR="$(winpath "$HERE/cache")"
-export LARP_DATA_DIR="$(winpath "$HERE/data")"
-export LARP_SHADER_REPLACE="$(winpath "$HERE/bin/shader-replace")"
-export LARP_SDL_PATH="$(winpath "$HERE/bin")"
-export LARP_MAC_DEFAULTS=1
-export LARP_ENHANCED_BARRIERS=assume
-export LARP_TEXTURE_DETAIL="$TEXTURES"
-export LARP_FRAME_GENERATION=0
-export LARP_HOST_MAX_WAVE=32
-export LARP_PRELOAD_THREADS=4
-export LARP_DSTORAGE_WORKERS=4
-export LARP_KEPT_MIPS_MB=256
-export LARP_SKIP_INTRO=1
-export LARP_TITLE_WATCHDOG=0
-export LARP_PERF_OVERLAY=1
-export LARP_NO_ADVISOR=1
+# --- mac-loader's switches ---------------------------------------------------------
+export MAC_LOADER_GAME_DIR="$(winpath "$GAME_DIR")"
+export MAC_LOADER_CACHE_DIR="$(winpath "$HERE/cache")"
+export MAC_LOADER_DATA_DIR="$(winpath "$HERE/data")"
+export MAC_LOADER_SHADER_REPLACE="$(winpath "$HERE/bin/shader-replace")"
+export MAC_LOADER_SDL_PATH="$(winpath "$HERE/bin")"
+export MAC_LOADER_MAC_DEFAULTS=1
+export MAC_LOADER_ENHANCED_BARRIERS=assume
+export MAC_LOADER_TEXTURE_DETAIL="$TEXTURES"
+export MAC_LOADER_FRAME_GENERATION=0
+export MAC_LOADER_HOST_MAX_WAVE=32
+export MAC_LOADER_PRELOAD_THREADS=4
+export MAC_LOADER_DSTORAGE_WORKERS=4
+export MAC_LOADER_KEPT_MIPS_MB=256
+export MAC_LOADER_SKIP_INTRO=1
+export MAC_LOADER_TITLE_WATCHDOG=0
+export MAC_LOADER_PERF_OVERLAY=1
+export MAC_LOADER_NO_ADVISOR=1
 # Wine / Rosetta / Metal
 export ROSETTA_ADVERTISE_AVX=1
 export WINEESYNC=1 WINEMSYNC=1
@@ -278,11 +278,11 @@ say "Starting ($CONSOLE, textures $TEXTURES levels down, stream budget ${STREAM}
 echo "The first start translates every shader: on this Mac that can take an hour or more. Nothing is frozen."
 echo "Log: $LOG"
 cd "$HERE/bin" || exit 1
-"$WINE" ${PREFIX_ARGS[@]+"${PREFIX_ARGS[@]}"} "$(winpath "$LARP_EXE")" run "$(winpath "$GAME_DIR/game_scarlett_master.exe")" \
+"$WINE" ${PREFIX_ARGS[@]+"${PREFIX_ARGS[@]}"} "$(winpath "$MAC_LOADER_EXE")" run "$(winpath "$GAME_DIR/game_scarlett_master.exe")" \
   --execute --console "$CONSOLE" --stream-budget "$STREAM" --card-budget "$CARD" 2>&1 | tee "$LOG"
 CODE=${PIPESTATUS[0]}
 
-say "larp exited with $CODE"
+say "mac-loader exited with $CODE"
 case "$CODE" in
   0) ;;
   *) grep -iE "error|host device|enhanced barriers|mesh shaders|device removed|unhandled exception" "$LOG" | tail -15

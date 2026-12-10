@@ -1,0 +1,25 @@
+[package]
+name = "mac-loader-core"
+description = "Shared plumbing: paths, the guard that keeps game data out of the source tree, logging."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+tracing-subscriber.workspace = true
+
+# The native macOS build (no Wine): every crate's Windows imports resolve to
+# the Win32 shim, so each crate's own test binaries link without the app.
+[target.'cfg(all(unix, target_arch = "x86_64"))'.dependencies]
+mac-loader-win32.workspace = true
+
+[features]
+# Lets `MAC_LOADER_LOG` enable debug and trace output.
+diagnostics = []
+
+[lints]
+workspace = true

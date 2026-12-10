@@ -1,0 +1,49 @@
+[package]
+name = "mac-loader"
+description = "Command-line front end: inspect, census, convert, run."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+mac-loader-core.workspace = true
+mac-loader-pe.workspace = true
+mac-loader-loader.workspace = true
+mac-loader-hle.workspace = true
+mac-loader-shader = { workspace = true, features = ["host"] }
+mac-loader-game.workspace = true
+anyhow.workspace = true
+blake3.workspace = true
+memchr.workspace = true
+clap.workspace = true
+walkdir.workspace = true
+mac-loader-tracy.workspace = true
+tracing.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }
+
+# The native macOS build (no Wine): the Windows API under mac-loader's own code.
+[target.'cfg(not(windows))'.dependencies]
+mac-loader-win32.workspace = true
+mac-loader-native.workspace = true
+
+[features]
+# Debug-level logs and the debugging switches (frame capture, stack dumps,
+# the host debug layer, scripted keys). Off in a plain release build.
+diagnostics = [
+    "mac-loader-core/diagnostics",
+    "mac-loader-hle/diagnostics",
+    "mac-loader-loader/diagnostics",
+    "mac-loader-shader/diagnostics",
+]
+# A Tracy profiler client (`mac-loader-tracy`): zones, frame marks, plots and
+# thread names for `tracy-profiler` or `tracy-capture` to read. Off in the
+# release and diag builds.
+tracy = ["mac-loader-tracy/tracy"]
+# NVIDIA's Aftermath on Windows (`mac-loader-gpu` `aftermath.rs`, `MAC_LOADER_AFTERMATH`): built only
+# when asked for (`--features aftermath`).
+aftermath = ["mac-loader-hle/aftermath"]
+
+[lints]
+workspace = true

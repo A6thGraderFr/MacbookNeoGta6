@@ -13,18 +13,18 @@ publish = false
 
 [workspace.dependencies]
 # Internal crates
-larp-core = { path = "crates/larp-core" }
-larp-pe = { path = "crates/larp-pe" }
-larp-loader = { path = "crates/larp-loader" }
-larp-hle = { path = "crates/larp-hle" }
-larp-gpu = { path = "crates/larp-gpu" }
-larp-shader = { path = "crates/larp-shader" }
-larp-formats = { path = "crates/larp-formats" }
-larp-pipeline = { path = "crates/larp-pipeline" }
-larp-game = { path = "crates/larp-game" }
-larp-tracy = { path = "crates/larp-tracy" }
-larp-native = { path = "crates/larp-native" }
-larp-win32 = { path = "crates/larp-win32" }
+mac-loader-core = { path = "crates/mac-loader-core" }
+mac-loader-pe = { path = "crates/mac-loader-pe" }
+mac-loader-loader = { path = "crates/mac-loader-loader" }
+mac-loader-hle = { path = "crates/mac-loader-hle" }
+mac-loader-gpu = { path = "crates/mac-loader-gpu" }
+mac-loader-shader = { path = "crates/mac-loader-shader" }
+mac-loader-formats = { path = "crates/mac-loader-formats" }
+mac-loader-pipeline = { path = "crates/mac-loader-pipeline" }
+mac-loader-game = { path = "crates/mac-loader-game" }
+mac-loader-tracy = { path = "crates/mac-loader-tracy" }
+mac-loader-native = { path = "crates/mac-loader-native" }
+mac-loader-win32 = { path = "crates/mac-loader-win32" }
 
 # External crates
 anyhow = "1.0.104"
@@ -50,9 +50,9 @@ libc = "0.2.191"
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"
-# `--cfg larp_native` builds the native (no Wine) variant on Linux too, for testing the Win32
+# `--cfg mac_loader_native` builds the native (no Wine) variant on Linux too, for testing the Win32
 # shim there; macOS always builds it.
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(larp_native)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(mac_loader_native)'] }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
@@ -73,30 +73,30 @@ opt-level = 2
 
 [profile.release]
 debug = "line-tables-only"
-# Across crates: every title call enters `larp-hle` and crosses into
-# `larp-gpu`, and without this nothing is inlined over that line.
+# Across crates: every title call enters `mac-loader-hle` and crosses into
+# `mac-loader-gpu`, and without this nothing is inlined over that line.
 lto = "thin"
 
 # The native Mac runtime: every Windows call the title makes (locks, waits,
 # heap, files) goes through it, many thousands a frame; one code-generation
 # unit lets the compiler inline across all of it.
-[profile.release.package.larp-native]
+[profile.release.package.mac-loader-native]
 codegen-units = 1
 
 # The development build: release code generation plus the `diagnostics`
-# feature (`cargo build --profile diag -p larp --features diagnostics`),
+# feature (`cargo build --profile diag -p mac-loader --features diagnostics`),
 # kept in its own folder so it does not evict the plain release build.
 [profile.diag]
 inherits = "release"
 
 # The profiling build: release code generation plus the `tracy` feature
-# (`cargo build --profile tracy -p larp --features tracy`), in its own
+# (`cargo build --profile tracy -p mac-loader --features tracy`), in its own
 # folder beside release and diag.
 [profile.tracy]
 inherits = "release"
 
 # Vendored for the native macOS build (third_party/README.md): `windows` without its
-# `#![cfg(windows)]`, pruned to the features larp uses; windows-core and windows-strings with
+# `#![cfg(windows)]`, pruned to the features mac-loader uses; windows-core and windows-strings with
 # their Windows-only types (`PCWSTR`, `BSTR`, `HSTRING`...) on Unix too; windows-future, which
 # `windows` always depends on and which does not build for macOS, empty off Windows. The same
 # code as crates.io's on Windows.

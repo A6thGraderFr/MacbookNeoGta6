@@ -1,11 +1,11 @@
 //! `bcryptprimitives.dll` for Wine before 9.0 (the free Game Porting
 //! Toolkit build is Wine 7.7, Whisky too), which has no such DLL: Rust's
-//! standard library in `larp.exe` imports `ProcessPrng` from it (the seeds
+//! standard library in `mac-loader.exe` imports `ProcessPrng` from it (the seeds
 //! of its hash maps), and without the DLL Windows' loader refuses to start
-//! `larp.exe` at all. The one export fills the buffer from `RtlGenRandom`
+//! `mac-loader.exe` at all. The one export fills the buffer from `RtlGenRandom`
 //! (`advapi32.dll`'s `SystemFunction036`), which every Wine has.
 //!
-//! The Mac launcher puts this DLL next to `larp.exe` only for such a Wine;
+//! The Mac launcher puts this DLL next to `mac-loader.exe` only for such a Wine;
 //! Wine 9.0 and newer, and Windows, have their own.
 #![no_std]
 

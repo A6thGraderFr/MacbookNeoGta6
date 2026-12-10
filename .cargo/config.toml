@@ -1,5 +1,21 @@
 [env]
-# Tracy's client (`larp-tracy`, feature `tracy`) without call stacks: the
+# Tracy's client (`mac-loader-tracy`, feature `tracy`) without call stacks: the
 # layer asks for none, and on Windows their set-up loads every module's
 # symbols through DbgHelp and changes `_NT_SYMBOL_PATH`.
 TRACY_CLIENT_SYS_CXXFLAGS = "-DTRACY_NO_CALLSTACK"
+
+[alias]
+# The Mac build: `cargo mac` makes target/x86_64-apple-darwin/release/mac-loader,
+# an x86-64 macOS program that Rosetta runs on Apple silicon (the game's own
+# code is x86-64, so Mac-Loader is too). `cargo mac-test` runs the native
+# runtime's and the shim's tests the same way.
+mac = "build --release -p mac-loader --target x86_64-apple-darwin"
+mac-test = "test -p mac-loader-native -p mac-loader-win32 --target x86_64-apple-darwin"
+
+# What Rosetta 2 translates on the macOS releases Mac-Loader supports (15 and
+# later, so every MacBook Neo): SSE4.2 and POPCNT (x86-64-v2), and since
+# macOS 15 AVX, AVX2, FMA, F16C, BMI1 and BMI2. Rust's default for this
+# target is a 2007 CPU (SSE4.1 at most); the game's own code already needs
+# AVX2, so nothing here asks more of the Mac than the game does.
+[target.x86_64-apple-darwin]
+rustflags = ["-C", "target-cpu=x86-64-v2", "-C", "target-feature=+avx,+avx2,+fma,+f16c,+bmi1,+bmi2"]

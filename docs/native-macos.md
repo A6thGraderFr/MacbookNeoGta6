@@ -1,8 +1,8 @@
 # Running natively on macOS (no Wine): plan and state
 
-larp runs the title's own x86-64 machine code inside its process. On a Mac today that process
+mac-loader runs the title's own x86-64 machine code inside its process. On a Mac today that process
 is a Windows program under Wine (the free Game Porting Toolkit build, or CrossOver), and
-Rosetta runs the x86-64 code. The native port removes Wine: larp becomes an x86-64 macOS
+Rosetta runs the x86-64 code. The native port removes Wine: Mac-Loader becomes an x86-64 macOS
 program (Rosetta still runs it on Apple silicon) that provides the Windows platform the
 title's code expects by itself, on POSIX.
 
@@ -38,7 +38,7 @@ waits on changes, and the crate is built with one code-generation unit in releas
 In numbers: **1,397 Windows functions** (836 in the C runtime, 561 in `kernel32`), about 25,900
 lines of Rust.
 
-## What is done: `crates/larp-native`
+## What is done: `crates/mac-loader-native`
 
 | Layer | File | What it gives | Tests |
 |---|---|---|---|
@@ -71,7 +71,7 @@ MSVC-built one does (`_configure_narrow_argv`, `__p___argc`/`__p___argv`, then
 null-pointer write in its own `__except`, and says goodbye from an `atexit` function:
 
 ```bash
-cargo run -p larp-native --example run -- crates/larp-native/tests/fixtures/hello.exe
+cargo run -p mac-loader-native --example run -- crates/mac-loader-native/tests/fixtures/hello.exe
 ```
 
 **A program that uses the Windows API runs natively too.** `tests/fixtures/winapi.c`, built as
@@ -84,7 +84,7 @@ and deleted, its own module and `GetProcAddress`, UTF-8 and UTF-16, the clock an
 exit through `ExitProcess`:
 
 ```bash
-cargo run -p larp-native --example run -- crates/larp-native/tests/fixtures/winapi.exe
+cargo run -p mac-loader-native --example run -- crates/mac-loader-native/tests/fixtures/winapi.exe
 ```
 
 **A program that brings its own DLLs runs natively.** `tests/fixtures/everything.c`, built as
@@ -100,17 +100,17 @@ timers; two views of one mapping sharing memory; `_beginthreadex` and `_beginthr
 thread priorities:
 
 ```bash
-cargo run -p larp-native --example run -- crates/larp-native/tests/fixtures/everything.exe
+cargo run -p mac-loader-native --example run -- crates/mac-loader-native/tests/fixtures/everything.exe
 ```
 
 `tests/run_example.rs` runs the three programs that way and checks every output line and the
 exit codes, and CI runs all three on Linux and on the Mac. A program that imports anything
-larp-native does not provide (`user32.dll`, say) is refused with the list of what is missing.
+mac-loader-native does not provide (`user32.dll`, say) is refused with the list of what is missing.
 
 Run the tests (Linux x86-64):
 
 ```bash
-cargo test -p larp-native
+cargo test -p mac-loader-native
 ```
 
 CI (`.github/workflows/native.yml`) runs them on Linux, and as an x86-64 macOS program under
@@ -119,31 +119,31 @@ Rosetta on an Apple silicon runner: the first run of this code on a Mac.
 Check the macOS build from Linux (clang stands in for Apple's compiler):
 
 ```bash
-CC_x86_64_apple_darwin=clang cargo clippy --target x86_64-apple-darwin -p larp-native --all-targets
+CC_x86_64_apple_darwin=clang cargo clippy --target x86_64-apple-darwin -p mac-loader-native --all-targets
 ```
 
 ## How it works, and why
 
 - **The title's code runs as it is.** Xbox Series executables are x86-64 PE32+ images; Rosetta
-  runs x86-64 code in an x86-64 macOS process. larp is that process (so larp is built for
+  runs x86-64 code in an x86-64 macOS process. Mac-Loader is that process (so Mac-Loader is built for
   `x86_64-apple-darwin`, not arm64). Functions the title calls are Rust `extern "win64"`
   functions: the Windows x64 calling convention, whatever the platform's own.
 - **Memory follows Windows rules in a table** (`vm`), and each operation becomes `mmap` or
   `mprotect` on the ranges it changes. A fixed reservation asks the kernel for exactly its
   range and fails rather than take another.
-- **No patching of the title for TLS.** On Windows larp maps the exe as a DLL, which gets a TLS
-  index other than 0, so `larp-loader` rewrites the title's `gs:[0x58]` loads. Mapped natively
+- **No patching of the title for TLS.** On Windows Mac-Loader maps the exe as a DLL, which gets a TLS
+  index other than 0, so `mac-loader-loader` rewrites the title's `gs:[0x58]` loads. Mapped natively
   as what it is, the exe takes index 0 and its code is right unchanged.
 - **Exceptions are dispatched on the faulting thread, outside the signal handler.** The handler
-  settles write-watch faults on the spot (they are larp's hottest path), and for anything else
+  settles write-watch faults on the spot (they are Mac-Loader's hottest path), and for anything else
   writes a `CONTEXT` and an `EXCEPTION_RECORD` below the thread's red zone and returns into a
   trampoline. Vectored handlers, filters and `__finally` blocks then run as ordinary code, with
   no async-signal-safety limits, and resuming is `RtlRestoreContext`, which jumps through words
-  written below the red zone so interrupted larp code keeps its own.
-- **The frame walk covers the title's frames only.** larp's own Rust code has DWARF unwind
+  written below the red zone so interrupted Mac-Loader code keeps its own.
+- **The frame walk covers the title's frames only.** Mac-Loader's own Rust code has DWARF unwind
   information, not Windows tables, so a walk that reaches it stops. The title raises
-  exceptions by calling `RaiseException`, which `larp-native` implements as a stub that saves
-  the title's frame before anything of larp's runs.
+  exceptions by calling `RaiseException`, which `mac-loader-native` implements as a stub that saves
+  the title's frame before anything of Mac-Loader's runs.
 
 ## The C runtime (`crt`)
 
@@ -175,8 +175,8 @@ itself was the smaller job.
   `type_info` helpers. Threads: `_beginthreadex`/`_beginthread` over `kernel32`'s
   `CreateThread` (the handle of a `_beginthread` thread closes itself when the thread ends, as
   on Windows), `_endthreadex`/`_endthread`.
-- **larp's hooks:** `crt::set_path_mapper` turns the title's paths into host paths (by default
-  only `\` becomes `/`; larp must map drive letters and the title's mount names),
+- **Mac-Loader's hooks:** `crt::set_path_mapper` turns the title's paths into host paths (by default
+  only `\` becomes `/`; Mac-Loader must map drive letters and the title's mount names),
   `crt::set_command_line` sets `argv` (by default `title.exe`), and `crt::set_exit_handler`
   says what `exit` and `abort` end with (by default the host process exits).
 - **Not in it yet:** C++ exception handling (`_CxxThrowException`, `__CxxFrameHandler3/4`),
@@ -193,8 +193,8 @@ provides 561 names, 503 functions and 58 of ntdll's names (`Rtl*`, `Nt*` and the
 ones, over `vm`, `section`, `image`, `teb`, `exception` and the host's threads and files.
 
 - **Binding:** `kernel32::bind(dll, symbol)` answers for `kernel32`, `kernelbase`, `ntdll` and
-  every `api-ms-win-core-*` set by function name; `larp_native::bind` tries the C runtime first,
-  then `kernel32`, so the `run` example and larp bind any import with one call.
+  every `api-ms-win-core-*` set by function name; `mac_loader_native::bind` tries the C runtime first,
+  then `kernel32`, so the `run` example and Mac-Loader bind any import with one call.
   `kernel32::names()` lists the names.
 - **Locks are the program's own bytes.** Critical sections keep Windows' layout (`LockCount`,
   `RecursionCount`, `OwningThread`), an SRW lock is one word, a condition variable a counter,
@@ -215,7 +215,7 @@ ones, over `vm`, `section`, `image`, `teb`, `exception` and the host's threads a
   completion routine and `ReadFileEx`/`WriteFileEx` completions queue there; an alertable wait
   (`SleepEx`, `WaitForSingleObjectEx`, `WaitForMultipleObjectsEx`, `SignalObjectAndWait`, and
   `GetQueuedCompletionStatusEx`) runs them on that thread and returns `WAIT_IO_COMPLETION`.
-- **Timers:** one service thread ("larp timers", at a raised priority) keeps every due time
+- **Timers:** one service thread ("Mac-Loader timers", at a raised priority) keeps every due time
   in order and sleeps until the first. Waitable timers (one-shot or periodic, manual or
   auto-reset, with completion routines; due times absolute or relative, in 100 ns units),
   timer queues (`CreateTimerQueueTimer`, with deletion that can wait for running callbacks or
@@ -258,13 +258,13 @@ ones, over `vm`, `section`, `image`, `teb`, `exception` and the host's threads a
   runs as an APC), completion ports (above), `GetFileInformationByHandle(Ex)`, folders,
   `FindFirstFile` with Windows' wildcards, moving and copying, the current folder, temp files,
   disk and volume queries, and the console (`WriteConsoleW`, code page 65001). Paths go through
-  the C runtime's path mapper, so larp maps the title's paths in one place.
+  the C runtime's path mapper, so Mac-Loader maps the title's paths in one place.
 - **System:** `QueryPerformanceCounter` at 10 MHz, file times and the calendar (from 1601),
   local time and the time zone, `GetSystemInfo`, memory status, processor features as the CPU
   (Rosetta's, on a Mac) reports them, logical processor information, the version (10.0.19041),
   the environment (shared with the C runtime's), `ExitProcess`, last errors, vectored handlers,
   `SetUnhandledExceptionFilter`, `RtlVirtualUnwind` and friends, `EncodePointer`, and
-  `OutputDebugString` into larp's log.
+  `OutputDebugString` into Mac-Loader's log.
 - **Modules:** system and C runtime DLLs are pretend modules, a read-only page each with a valid
   `MZ`/PE header, for programs that check it; `GetProcAddress` on them uses the Rust tables, on
   the program's own image and its DLLs their real export tables (ordinals and forwarders too).
@@ -284,7 +284,7 @@ ones, over `vm`, `section`, `image`, `teb`, `exception` and the host's threads a
 - **Resources:** `FindResource(Ex)` (names, numbers, `#123` strings, any type), `LoadResource`,
   `LockResource`, `SizeofResource`, in the program, its DLLs and data-file DLLs. Languages fall
   back as Wine does it: a specific language to its primary language, then neutral; a request for
-  no particular language to neutral, then en-US (larp's user language), English, then whichever
+  no particular language to neutral, then en-US (Mac-Loader's user language), English, then whichever
   the resource has first.
 - **Thread priorities on a Mac:** `SetThreadPriority` gives the thread the macOS QoS class that
   matches: `THREAD_PRIORITY_HIGHEST` and above become user-interactive, normal and above-normal
@@ -304,27 +304,27 @@ ones, over `vm`, `section`, `image`, `teb`, `exception` and the host's threads a
 
 ## What is left, in order
 
-1. **Bind the real title's imports to larp's runtime** and start it with `process::load` and
+1. **Bind the real title's imports to Mac-Loader's runtime** and start it with `process::load` and
    `Title::run`. Done for programs that import the C runtime and `kernel32`, and for programs
    that bring their own DLLs (see `hello.exe`, `winapi.exe` and `everything.exe`). What
-   remains is item 2 (the title's console imports are larp's own HLE modules), and whatever
+   remains is item 2 (the title's console imports are Mac-Loader's own HLE modules), and whatever
    of the "not in it yet" lists of the C runtime and `kernel32` the title imports.
-2. **`larp-hle` and `larp-gpu` off Windows.** Both use the `windows` crate throughout
+2. **`mac-loader-hle` and `mac-loader-gpu` off Windows.** Both use the `windows` crate throughout
    (167k lines together), which does not build for macOS. The memory, section, thread and
-   exception calls map onto `larp-native` one for one: `xmem` onto `vm` and `section`, the
+   exception calls map onto `mac-loader-native` one for one: `xmem` onto `vm` and `section`, the
    vectored handlers onto `exception::add_vectored_handler`. Files, events, waits and threads can
    use the code `kernel32` now has, and so can timers (its timer service) and worker threads
    (its thread pool); audio needs a macOS implementation.
-3. **Graphics: a Metal back end** in place of D3D12 through D3DMetal. `larp-shader` already
+3. **Graphics: a Metal back end** in place of D3D12 through D3DMetal. `mac-loader-shader` already
    builds for macOS; Apple's Metal Shader Converter can turn its DXIL into Metal IR. The D3D12
-   back end (`larp-gpu`, 117k lines) has to be rewritten against Metal. This is the largest
+   back end (`mac-loader-gpu`, 117k lines) has to be rewritten against Metal. This is the largest
    item by far.
 4. **`KUSER_SHARED_DATA` on macOS** (done in `shared`): `0x7ffe0000` is inside the 4 GiB
-   `__PAGEZERO` a macOS binary gets by default, so larp's binary must be linked with
+   `__PAGEZERO` a macOS binary gets by default, so Mac-Loader's binary must be linked with
    `-pagezero_size 0x1000` for the page to go there (the start continues without it).
 5. **The console-instruction loop.** Rosetta has no `clzero` (nor SSE4a's `extrq`/`insertq`):
    each one costs a signal and a dispatch, and the title zeroes memory with a `clzero` loop all
-   through a frame. `larp-loader`'s emulation already does a whole loop per exception;
+   through a frame. `mac-loader-loader`'s emulation already does a whole loop per exception;
    rewriting those loops at load time (the loader has the detour machinery) would remove the
    signals altogether.
 
