@@ -868,7 +868,8 @@ systems. These are the ones worth remembering, grouped by where they came from.
 
 **First, from GitHub (no Mac needed):**
 
-1. **Watch the Native port runs.** `c9f9c7d` linked and ran on the Mac. For a later commit,
+1. **Watch the Native port runs.** `c9f9c7d` linked and ran on the Mac, and `a0ec62e` also ran
+   a program's start-up there (`run --execute`). For a later commit,
    if the link fails, the error names the symbol: add it to the shim. If the run crashes in
    the shim, try the slow path on macOS (`teb_or_slow!` → `"jmp 3f"`) to
    tell a fast-path problem from anything else. If the job is cancelled with zero steps run,
@@ -904,8 +905,7 @@ systems. These are the ones worth remembering, grouped by where they came from.
 8. **The rest of the game's imports**, in the order `census` lists them: C++ exceptions and
    `msvcp140`, truly asynchronous file reads (a thread pool behind `ReadFile` with
    `OVERLAPPED`), and whichever system DLLs (`advapi32`, `bcrypt`, …) the list names.
-9. **Fewer stand-ins over time.** Several are one-liners over macOS: `GetKeyboardLayout`,
-   `timeBeginPeriod` (already a no-op in effect), `K32GetPerformanceInfo` (from
+9. **Fewer stand-ins over time.** Several are one-liners over macOS: `timeBeginPeriod` (already a no-op in effect), `K32GetPerformanceInfo` (from
    `host_statistics64`), `GetSystemFirmwareTable` (from `IOPlatformExpertDevice`).
 
 **Speed, once it runs:**
