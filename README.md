@@ -63,7 +63,7 @@ with or endorsed by any game developer or publisher.
 
 | | State |
 |---|---|
-| 🖥️ **Mac-Loader as a macOS program** | ✅ **Every crate builds for macOS.** The binary is `mac-loader`, an x86-64 macOS program that Rosetta runs. CI builds it on an Apple silicon Mac, runs it and keeps it as a download (`mac-loader-macos-native`). |
+| 🖥️ **Mac-Loader as a macOS program** | ✅ **Every crate builds for macOS, and it runs on a Mac.** The binary is `mac-loader`, an x86-64 macOS program that Rosetta runs. On GitHub's Apple silicon runner it linked (`Mach-O 64-bit executable x86_64`), then inspected, mapped and bound a Windows program exactly as on Linux. CI keeps it as a download (`mac-loader-macos-native`). |
 | 🦀 **The Windows API, rebuilt** (`mac-loader-native`) | ✅ 1,397 functions (561 from kernel32/kernelbase/ntdll, 836 from the C runtime): DLL loading, threads, timers, the thread pool, completion ports, exceptions. Tested on Linux and on an Apple silicon Mac. |
 | 🔌 **Mac-Loader's own Windows calls** (`mac-loader-win32`) | ✅ All 175 symbols its link asks for: 73 thunks into `mac-loader-native`, 94 stand-ins, 8 written for macOS. |
 | 📦 **Loading a Windows program** | ✅ `mac-loader run` maps it, binds every import (to Mac-Loader's Xbox code, to `mac-loader-native`, or to the program's own DLLs) and goes on into a title's start-up. |

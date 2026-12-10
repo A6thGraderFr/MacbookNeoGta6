@@ -4,7 +4,7 @@
 > on `main`. This file is for picking up where the work left off: what exists, what was checked,
 > what surprised us on the way, and what to do next. **The game has not run on a Mac yet.**
 > Mac-Loader now builds as a macOS program, loads Windows programs and binds every import with
-> no Wine. The picture waits on the Metal backend, which is being written separately.
+> no Wine, and it has done so **on an Apple silicon Mac** (CI, `c9f9c7d`). The picture waits on the Metal backend, which is being written separately.
 
 **Contents:** [Read this first](#-read-this-first-10-december-2026) ·
 [Where everything stands](#-where-everything-stands) ·
@@ -75,9 +75,17 @@ answers `E_NOTIMPL` until the Metal backend lands. The owner asked for no GPU-le
 **How sure we are.** All **419 tests of the workspace pass** in the native build on Linux, which
 runs the same native code (`--cfg mac_loader_native`). The Linux build runs `--help`, `inspect`
 and `run hello.exe` correctly. `cargo check` for `x86_64-apple-darwin` passes for the program,
-the shim and the runtime, and all their tests. **What only a Mac can tell** is whether the macOS
-*link* succeeds and the program runs under Rosetta. The CI's Mac job builds, runs and uploads it
-(`mac-loader-macos-native`). See [what was checked](#-what-was-checked-and-what-was-not).
+the shim and the runtime, and all their tests. **And on a Mac: it works.** The Native port run of `c9f9c7d` passed both jobs. On the Apple
+silicon runner:
+- the release build linked;
+- `file` called the result `Mach-O 64-bit executable x86_64`;
+- under Rosetta it printed its help, inspected `hello.exe`, and mapped and bound it
+  (`bound hello.exe: 3 hle, 20 host, 0 title, 0 missing`), exactly as on Linux;
+- the runtime's tests passed there (92 + 5, the 92nd being the Mac-only QoS test), and so did
+  the shim's 4;
+- the binary was kept as `mac-loader-macos-native` (6.6 MB zipped).
+
+See [what was checked](#-what-was-checked-and-what-was-not).
 
 The commits: `204b396` (the loader as a native macOS program, before the rename) and `c9f9c7d`
 (the rename, Mac only, the faster shim). Both are on `main` and on
@@ -87,7 +95,7 @@ The commits: `204b396` (the loader as a native macOS program, before the rename)
 
 | Road | What works | Ran on a Mac? | Next |
 |---|---|---|---|
-| 🦀 **Native** (`crates/mac-loader-native` + `mac-loader-win32`) | The whole program builds for macOS; Windows memory, executables and DLLs, threads, timers, the thread pool, completion ports, exceptions, the C runtime, kernel32; `hello.exe`, `winapi.exe` and `everything.exe` (with three DLLs) run start to finish; `mac-loader run` loads and binds them | ✅ The runtime under Rosetta (CI): 87 of 87 tests at `3e1e9bf`, 90 of 91 at `11a5a6b` (the miss was the test's own expectation, fixed in `c50fb30`). ⏳ The whole program: its first Mac build is the CI run of `c9f9c7d` and later | The Metal backend (being written separately); then a window, input and fonts |
+| 🦀 **Native** (`crates/mac-loader-native` + `mac-loader-win32`) | The whole program builds for macOS; Windows memory, executables and DLLs, threads, timers, the thread pool, completion ports, exceptions, the C runtime, kernel32; `hello.exe`, `winapi.exe` and `everything.exe` (with three DLLs) run start to finish; `mac-loader run` loads and binds them | ✅ The runtime under Rosetta (CI): 87 of 87 tests at `3e1e9bf`, 90 of 91 at `11a5a6b` (the miss was the test's own expectation, fixed in `c50fb30`), 92 + 5 of 92 + 5 at `c9f9c7d`. ✅ **The whole program at `c9f9c7d`**: linked as a Mach-O x86-64 executable; `--help`, `inspect` and `run hello.exe` under Rosetta as on Linux | The Metal backend (being written separately); then a window, input and fonts |
 | 🍷 **Wine** (the Mac kit) | Retired this round. The code it added stays (much of its memory work helps the native build too); the workflow that built the Windows program and packed the kit is deleted | ❌ Never | Nothing: see [the Wine road](#-the-wine-road-in-plain-words) for its history |
 | 🪟 **Windows** | No longer a target. The Windows code paths are still in the source (`cfg(windows)`), but nothing builds or tests them | n/a | Nothing |
 
@@ -332,6 +340,7 @@ The owner's words: "I wanna Mac only no windows shot and speed up". So:
 | The shim | `cargo test -p mac-loader-win32` | ✅ 4 of 4 |
 | The program, natively | `--help`, `inspect`, `run hello.exe`, `run --execute hello.exe` | ✅ As shown above |
 | macOS type check | `CC_x86_64_apple_darwin=clang cargo check --target x86_64-apple-darwin -p mac-loader -p mac-loader-win32 -p mac-loader-native --tests`, with the CPU flags | ✅ Clean |
+| **The macOS link and run** | The Native port workflow's Mac job at `c9f9c7d` (GitHub's Apple silicon runner, Rosetta) | ✅ **Linked** (`Mach-O 64-bit executable x86_64`); `--help`, `inspect hello.exe --imports` and `run hello.exe` print what they print on Linux; the runtime's 92 + 5 and the shim's 4 tests pass; artifact `mac-loader-macos-native` kept |
 | The loader's assembly for Windows (checked before the rename, while Windows was still a target) | `cargo check --target x86_64-pc-windows-msvc -p larp-loader` | ✅ The SEH directives still come out in the right order there |
 
 Tests that failed along the way, and their fixes:
@@ -344,14 +353,29 @@ Tests that failed along the way, and their fixes:
 - **The `strcpy` test** had an 8-byte buffer (see the rename).
 - **A `move_data` doctest** came from a re-export that needed the native cfg.
 
-**Not checked here, because it needs a Mac:**
-- **The macOS link.** Every symbol is defined, but only Apple's linker can say the link is
-  clean. The Mac CI job is the first to try it.
-- **The `gs:[0x30]` fast path.** On Linux every call takes the slow path, so the fast path's
-  check runs for the first time on the Mac. If it misbehaves, replace `teb_or_slow!()` for macOS
-  with the Linux version (`jmp 3f`). That is a one-line fallback at the cost of speed.
-- **The CPU flags under Rosetta.** AVX2 and friends are documented for Rosetta on macOS 15+,
-  but not yet seen running this program.
+**Warnings the Mac build prints, all harmless for now:**
+- `suspicious definition of the runtime strlen symbol` in `third_party/windows-strings`. Its
+  Unix code declares `strlen(PCSTR)`, and `PCSTR` is a transparent wrapper over the
+  `*const u8` the lint expects. An `#[allow]` on that block would quiet it.
+- `translation-manifest.txt is not for these sources`. The rename changed the text of the
+  shader translator's sources, and the manifest records a digest of them. The shader cache
+  then keys on the sources themselves, so translations are made again once and nothing is
+  wrong. Regenerating the manifest needs a corpus of game shaders
+  (`cargo test -p mac-loader-gpu --release --lib shader_manifest::translation_manifest -- --ignored`
+  with `MAC_LOADER_CHECK_CORPUS`).
+- `replacement shaders not compiled (86 failed …)`: no `dxc` on the Mac, as intended.
+- A few unused-code warnings (`stop_rumble`, `slots`, `mfg_loaded`) in code that only Windows
+  reaches.
+
+**Not checked yet:**
+- **The `gs:[0x30]` fast path, measured.** The start-up of `run` calls through the shim and
+  worked on the Mac, so the check runs without trouble there. Nothing counts yet how many
+  calls take the fast path. If it ever misbehaves, replace `teb_or_slow!()` for macOS with the
+  Linux version (`jmp 3f`): a one-line fallback at the cost of speed.
+- **`run --execute` on a Mac.** CI runs `run` without `--execute`; the start-up shown above has
+  only run on Linux.
+- **The CPU flags under Rosetta, in hot code.** The Mac build used them and the program ran,
+  but `run` without `--execute` reaches little of the code they speed up.
 - **The loader's threads on a Mac.** They get TEBs from the slow path. The title's threads get
   thread notifications. Both are tested on Linux only.
 - **Low memory.** The binary is linked with macOS's default 4 GiB `__PAGEZERO`, so the title's
@@ -776,9 +800,9 @@ systems. These are the ones worth remembering, grouped by where they came from.
 
 **First, from GitHub (no Mac needed):**
 
-1. **Watch the Native port run of the latest commit.** The Mac job is the first macOS link of
-   the whole program. If the link fails, the error names the symbol: add it to the shim. If
-   the run crashes in the shim, try the slow path on macOS (`teb_or_slow!` → `"jmp 3f"`) to
+1. **Watch the Native port runs.** `c9f9c7d` linked and ran on the Mac. For a later commit,
+   if the link fails, the error names the symbol: add it to the shim. If the run crashes in
+   the shim, try the slow path on macOS (`teb_or_slow!` → `"jmp 3f"`) to
    tell a fast-path problem from anything else. If the job is cancelled with zero steps run,
    no Mac runner was free: re-run the failed jobs.
 2. **Download `mac-loader-macos-native`** from that run and run it on the MacBook Neo:
@@ -922,8 +946,11 @@ the reasoning behind each change, what was checked and how. The newest section i
 - **Tests:** 419 of 419 across the workspace in the native build on Linux; `mac-loader-native`
   91 + 5; `mac-loader-win32` 4. `cargo check --target x86_64-apple-darwin` clean for the app,
   the shim and the runtime with their tests.
-- **Not run yet:** the macOS link and run (the Mac CI job), the `gs:[0x30]` fast path, the
-  CPU flags under Rosetta.
+- **On the Mac (CI, Native port run of `c9f9c7d`):** both jobs passed. Mac job: linked as
+  `Mach-O 64-bit executable x86_64`; `--help`, `inspect` and `run hello.exe` as on Linux;
+  runtime 92 + 5, shim 4; artifact `mac-loader-macos-native` (6,639,341 bytes).
+- **Not run yet:** `run --execute` on the Mac, a measurement of the fast path, the 4 GiB
+  `__PAGEZERO` change.
 
 ## Done
 - `crates/mac-loader-gpu/src/platform.rs`: Wine / macOS detection (`wine_get_host_version`),
